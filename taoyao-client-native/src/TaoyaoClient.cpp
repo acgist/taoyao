@@ -37,7 +37,7 @@ bool TaoyaoClient::Run() {
     // WebRTC SSL 生命周期统一由 mediasoupclient 管理（只初始化、清理一次）
     mediasoupclient::Initialize();
     this->ms_initialized.store(true);
-    if (!MediaEngine::Instance().Init(this->config.webrtc.ice_servers)) {
+    if (!MediaEngine::Instance().Init()) {
         TAOYAO_LOG_ERROR("WebRTC初始化失败");
         MediaEngine::Instance().Shutdown();
         mediasoupclient::Cleanup();

@@ -46,15 +46,10 @@ struct AppConfig {
         // clang-format on
     };
 
-    struct Webrtc {
-        std::vector<std::string> ice_servers {"stun:stun.l.google.com:19302"};
-    };
-
     // clang-format off
     Media  media;
     Signal signal;
     Client client;
-    Webrtc webrtc;
     // clang-format on
 };
 

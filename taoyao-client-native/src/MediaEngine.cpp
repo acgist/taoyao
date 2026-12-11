@@ -2,12 +2,10 @@
 
 #define WEBRTC_USE_H264
 
-#include "api/audio/audio_processing.h"
 #include "api/audio/builtin_audio_processing_builder.h"
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "api/create_peerconnection_factory.h"
-#include "api/environment/environment.h"
 #include "api/environment/environment_factory.h"
 #include "api/video_codecs/builtin_video_decoder_factory.h"
 #include "api/video_codecs/builtin_video_encoder_factory.h"
@@ -20,23 +18,20 @@
 
 #include "taoyao/Log.h"
 
-namespace taoyao {
-
-MediaEngine& MediaEngine::Instance() {
+taoyao::MediaEngine& taoyao::MediaEngine::Instance() {
     static MediaEngine engine;
     return engine;
 }
 
-MediaEngine::~MediaEngine() {
+taoyao::MediaEngine::~MediaEngine() {
     this->Shutdown();
 }
 
-bool MediaEngine::Init(const std::vector<std::string>& servers) {
+bool taoyao::MediaEngine::Init() {
     std::lock_guard<std::mutex> lock(this->mutex);
     if (this->started) {
         return true;
     }
-    // SSL 生命周期由 mediasoupclient::Initialize/Cleanup 统一管理
     // clang-format off
     this->network_thread   = webrtc::Thread::CreateWithSocketServer();
     this->worker_thread    = webrtc::Thread::Create();
@@ -56,22 +51,17 @@ bool MediaEngine::Init(const std::vector<std::string>& servers) {
     const auto audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
     // auto video_encoder_factory = webrtc::CreateBuiltinVideoEncoderFactory();
     // auto video_decoder_factory = webrtc::CreateBuiltinVideoDecoderFactory();
-    auto video_encoder_factory = std::make_unique<webrtc::VideoEncoderFactoryTemplate<
-        webrtc::LibvpxVp8EncoderTemplateAdapter,
-        // webrtc::LibvpxVp9EncoderTemplateAdapter,
-        webrtc::OpenH264EncoderTemplateAdapter>>();
-    auto video_decoder_factory = std::make_unique<webrtc::VideoDecoderFactoryTemplate<
-        webrtc::LibvpxVp8DecoderTemplateAdapter,
-        // webrtc::LibvpxVp9DecoderTemplateAdapter,
-        webrtc::OpenH264DecoderTemplateAdapter>>();
+    // clang-format off
+    auto video_encoder_factory = std::make_unique<webrtc::VideoEncoderFactoryTemplate<webrtc::LibvpxVp8EncoderTemplateAdapter, webrtc::OpenH264EncoderTemplateAdapter>>();
+    auto video_decoder_factory = std::make_unique<webrtc::VideoDecoderFactoryTemplate<webrtc::LibvpxVp8DecoderTemplateAdapter, webrtc::OpenH264DecoderTemplateAdapter>>();
+    // clang-format on
     webrtc::AudioProcessing::Config apm_config;
-    // 和 Android 端默认的 WebRTC 音频处理能力保持一致
-    apm_config.echo_canceller.enabled = true;
+    // clang-format off
+    apm_config.echo_canceller.enabled    = true;
+    apm_config.gain_controller1.enabled  = true;
+    apm_config.high_pass_filter.enabled  = true;
     apm_config.noise_suppression.enabled = true;
-    apm_config.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
-    apm_config.gain_controller1.enabled = true;
-    apm_config.gain_controller1.mode = webrtc::AudioProcessing::Config::GainController1::kAdaptiveDigital;
-    apm_config.high_pass_filter.enabled = true;
+    // clang-format on
     webrtc::Environment env = webrtc::CreateEnvironment();
     this->audio_processing = webrtc::BuiltinAudioProcessingBuilder(apm_config).Build(env);
     this->peer_connection_factory = webrtc::CreatePeerConnectionFactory(
@@ -90,24 +80,13 @@ bool MediaEngine::Init(const std::vector<std::string>& servers) {
         TAOYAO_LOG_WARN("WebRTC工厂创建失败");
         return false;
     }
-    this->ice_servers.clear();
-    for (const auto& url : servers) {
-        if (!url.empty()) {
-            IceServerConfig server;
-            server.urls.push_back(url);
-            this->ice_servers.push_back(std::move(server));
-        }
-    }
     this->started = true;
     TAOYAO_LOG_INFO("WebRTC加载成功");
     return true;
 }
 
-void MediaEngine::Shutdown() {
+void taoyao::MediaEngine::Shutdown() {
     std::lock_guard<std::mutex> lock(this->mutex);
-    if (!this->started && this->peer_connection_factory == nullptr && this->network_thread == nullptr) {
-        return;
-    }
     this->audio_processing = nullptr;
     this->peer_connection_factory = nullptr;
     if (this->signaling_thread) {
@@ -123,16 +102,16 @@ void MediaEngine::Shutdown() {
         this->network_thread.reset();
     }
     this->started = false;
+    this->ice_servers.clear();
     TAOYAO_LOG_INFO("WebRTC已经关闭");
 }
 
-webrtc::PeerConnectionFactoryInterface* MediaEngine::factory() const {
+webrtc::PeerConnectionFactoryInterface* taoyao::MediaEngine::factory() const {
     return this->peer_connection_factory.get();
 }
 
-webrtc::PeerConnectionInterface::RTCConfiguration MediaEngine::BuildConfiguration(bool with_ice_servers) const {
+webrtc::PeerConnectionInterface::RTCConfiguration taoyao::MediaEngine::BuildConfiguration(bool with_ice_servers) const {
     webrtc::PeerConnectionInterface::RTCConfiguration configuration;
-    configuration.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
     configuration.continual_gathering_policy = webrtc::PeerConnectionInterface::GATHER_CONTINUALLY;
     configuration.ice_candidate_pool_size = 4;
     if (!with_ice_servers) {
@@ -149,13 +128,7 @@ webrtc::PeerConnectionInterface::RTCConfiguration MediaEngine::BuildConfiguratio
     return configuration;
 }
 
-void MediaEngine::SetWebrtcConfig(const nlohmann::json& webrtc) {
-    if (!webrtc.is_object()) {
-        return;
-    }
-    if (!webrtc.contains("stun") && !webrtc.contains("turn")) {
-        return;
-    }
+void taoyao::MediaEngine::SetWebrtcConfig(const nlohmann::json& webrtc) {
     std::vector<IceServerConfig> servers;
     if (webrtc.contains("stun") && webrtc["stun"].is_array()) {
         for (const auto& value : webrtc["stun"]) {
@@ -181,13 +154,11 @@ void MediaEngine::SetWebrtcConfig(const nlohmann::json& webrtc) {
             servers.push_back(std::move(server));
         }
     }
-    TAOYAO_LOG_INFO("更新WebRTC配置：ICE服务数量=%zu", servers.size());
+    TAOYAO_LOG_INFO("更新ICE服务数量=%zu", servers.size());
     this->SetIceServers(std::move(servers));
 }
 
-void MediaEngine::SetIceServers(std::vector<IceServerConfig> servers) {
+void taoyao::MediaEngine::SetIceServers(std::vector<IceServerConfig> servers) {
     std::lock_guard<std::mutex> lock(this->mutex);
     this->ice_servers = std::move(servers);
 }
-
-} // namespace taoyao
