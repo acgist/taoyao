@@ -10,13 +10,11 @@
 
 #include "api/video/i420_buffer.h"
 
-namespace taoyao {
-
-VideoWindow::~VideoWindow() {
+taoyao::VideoWindow::~VideoWindow() {
     this->Close();
 }
 
-bool VideoWindow::Open(const std::string& title, int width, int height) {
+bool taoyao::VideoWindow::Open(const std::string& title, int width, int height) {
     if (this->window != nullptr) {
         return true;
     }
@@ -53,7 +51,7 @@ bool VideoWindow::Open(const std::string& title, int width, int height) {
     return true;
 }
 
-void VideoWindow::Close() {
+void taoyao::VideoWindow::Close() {
     {
         std::lock_guard<std::mutex> lock(this->mutex);
         for (auto& value : this->tiles) {
@@ -78,7 +76,7 @@ void VideoWindow::Close() {
     }
 }
 
-void VideoWindow::OnFrame(const std::string& source_id, const webrtc::VideoFrame& frame) {
+void taoyao::VideoWindow::OnFrame(const std::string& source_id, const webrtc::VideoFrame& frame) {
     if (this->window == nullptr) {
         return;
     }
@@ -116,7 +114,7 @@ void VideoWindow::OnFrame(const std::string& source_id, const webrtc::VideoFrame
     target.dirty = true;
 }
 
-void VideoWindow::RemoveSource(const std::string& source_id) {
+void taoyao::VideoWindow::RemoveSource(const std::string& source_id) {
     std::lock_guard<std::mutex> lock(this->mutex);
     const auto iterator = this->tiles.find(source_id);
     if (iterator == this->tiles.end()) {
@@ -130,7 +128,7 @@ void VideoWindow::RemoveSource(const std::string& source_id) {
     TAOYAO_LOG_INFO("SDL移除视频源: %s", source_id.c_str());
 }
 
-bool VideoWindow::Render() {
+bool taoyao::VideoWindow::Render() {
     if (this->window == nullptr || this->renderer == nullptr) {
         return false;
     }
@@ -219,5 +217,3 @@ bool VideoWindow::Render() {
     SDL_RenderPresent(this->renderer);
     return true;
 }
-
-} // namespace taoyao

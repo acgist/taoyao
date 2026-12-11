@@ -21,14 +21,13 @@ struct AppConfig {
         // clang-format off
         std::string host       = "127.0.0.1";
         int port               = 9999;
-        std::string encrypt    = "DES";
-        std::string secret     = "\xD9\x23\xD6\xCB\xE4\xC5\xD7\x33";
+        std::string encrypt    = "PLAINTEXT";
+        uint8_t secret[8]      = {0xD9, 0x23, 0xD6, 0xCB, 0xE4, 0xC5, 0xD7, 0x33};
         int connect_timeout_ms = 5000;
         int request_timeout_ms = 5000;
         int heartbeat_ms       = 30000;
         int reconnect_min_ms   = 2000;
         int reconnect_max_ms   = 30000;
-        bool reconnect         = true;
         size_t max_frame_size  = 128 * 1024;
         // clang-format on
     };

@@ -17,7 +17,6 @@ bool taoyao::LocalMedia::Start(
 ) {
     this->engine = media_engine;
     if (this->engine == nullptr || this->engine->factory() == nullptr) {
-        TAOYAO_LOG_WARN("本地媒体加载失败");
         return false;
     }
     if (audio_enabled && !this->StartAudio()) {

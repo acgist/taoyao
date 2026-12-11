@@ -17,20 +17,30 @@ namespace taoyao {
 class RoomClient;
 class SessionClient;
 
-/**
- * 桃夭原生终端
- *
- * 只包含两种被动业务：
- * - 监控：session::call -> WebRTC P2P
- * - 会议：room::invite -> Mediasoup Room
- *
- * 终端不会主动发起监控和会议，所有业务均由信令服务下发。
- */
+enum class Status {
+    PAUSE,
+    RESUME,
+    CLOSE,
+};
+
 class TaoyaoClient {
 public:
-    explicit TaoyaoClient(AppConfig config);
+    TaoyaoClient(AppConfig config);
     ~TaoyaoClient();
-
+private:
+    AppConfig config;
+    TaskRunner runner;
+    VideoWindow window;
+    LocalMedia local_media;
+    std::unique_ptr<VideoSink> local_video_sink;
+    std::unique_ptr<SignalChannel> signal_channel;
+    std::map<std::string, std::shared_ptr<RoomClient>> rooms;
+    std::map<std::string, std::shared_ptr<SessionClient>> sessions;
+    std::atomic<bool> stopped {false};
+    std::atomic<bool> running {false};
+    std::atomic<bool> registered {false};
+    std::atomic<bool> initialized {false};
+public:
     bool Run();
     void Stop();
     void RequestStop() {
@@ -39,23 +49,6 @@ public:
 private:
     void OnChannelOpen();
     void OnChannelClose();
-    void OnSignal(const Message& message);
-    void HandleSignal(const Message& message);
-    void HandleConfig(const Message& message);
-    void HandleError(const Message& message);
-    void HandleSessionCall(const Message& message);
-    void HandleSessionExchange(const Message& message);
-    void HandleSessionClose(const Message& message);
-    void HandleSessionPause(const Message& message, bool pause);
-    void HandleMediaConsume(const Message& message);
-    void HandleMediaConsumerState(const Message& message, int action);
-    void HandleMediaProducerState(const Message& message, int action);
-    void HandleTransportClose(const Message& message);
-    void HandleRoomInvite(const Message& message);
-    void HandleRoomEnter(const Message& message);
-    void HandleRoomLeave(const Message& message);
-    void HandleRoomExpel(const Message& message);
-    void HandleRoomClose(const std::string& room_id, const std::string& reason);
     bool Register();
     nlohmann::json HeartbeatBody() const;
     void Send(const Message& message);
@@ -63,21 +56,24 @@ private:
     void StartLocalPreview();
     void StopLocalPreview();
     void CloseAllMedia();
-    void CloseSession(const std::string& session_id);
     void CloseRoom(const std::string& room_id);
-
-    AppConfig config;
-    TaskRunner runner;
-    VideoWindow window;
-    LocalMedia local_media;
-    std::unique_ptr<SignalChannel> channel;
-    std::unique_ptr<VideoSink> local_sink;
-    std::map<std::string, std::shared_ptr<RoomClient>> rooms;
-    std::map<std::string, std::shared_ptr<SessionClient>> sessions;
-    std::atomic<bool> stopped {false};
-    std::atomic<bool> running {false};
-    std::atomic<bool> registered {false};
-    std::atomic<bool> ms_initialized {false};
+    void CloseSession(const std::string& session_id);
+    void OnSignal(const Message& message);
+    void HandleSignal(const Message& message);
+    void HandleConfig(const nlohmann::json& body);
+    void HandleSessionCall(const nlohmann::json& body);
+    void HandleSessionExchange(const nlohmann::json& body);
+    void HandleSessionClose(const nlohmann::json& body);
+    void HandleSessionPause(const nlohmann::json& body, Status status);
+    void HandleMediaConsume(const nlohmann::json& body, const Message& message);
+    void HandleMediaConsumerState(const nlohmann::json& body, Status status);
+    void HandleMediaProducerState(const nlohmann::json& body, Status status);
+    void HandleTransportClose(const nlohmann::json& body);
+    void HandleRoomInvite(const nlohmann::json& body);
+    void HandleRoomEnter(const nlohmann::json& body);
+    void HandleRoomLeave(const nlohmann::json& body);
+    void HandleRoomExpel(const nlohmann::json& body);
+    void HandleRoomClose(const nlohmann::json& body);
 };
 
 } // namespace taoyao

@@ -54,7 +54,7 @@ bool taoyao::Message::Parse(const std::string& text, Message* message) {
     }
     const nlohmann::json& header = json["header"];
     // clang-format off
-    message->header.id      = header.value("id",     0);
+    message->header.id      = header.value("id",     0LL);
     message->header.signal  = header.value("signal", std::string());
     message->header.version = header.value("v",      std::string(kProtocolVersion));
     // clang-format on

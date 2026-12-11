@@ -10,7 +10,6 @@ if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8> $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
     # libwebrtc是release静态库
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
-    # set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_compile_definitions($<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0> $<$<CONFIG:Debug>:NDEBUG>)
 endif()
 
@@ -23,7 +22,6 @@ endif()
 
 set(SDL2_PATH "${CMAKE_SOURCE_DIR}/deps/sdl2" CACHE STRING "SDL2 Path" FORCE)
 set(WebRTC_PATH "${PROJECT_SOURCE_DIR}/deps/webrtc" CACHE STRING "WebRTC_PATH Path" FORCE)
-set(CRYPTOPP_PATH "${CMAKE_SOURCE_DIR}/deps/cryptopp" CACHE STRING "CRYPTOPP Path" FORCE)
 
 set(LIBWEBRTC_BINARY_PATH "${WebRTC_PATH}/lib" CACHE STRING "libwebrtc binary path" FORCE)
 set(LIBWEBRTC_INCLUDE_PATH "${WebRTC_PATH}/include" CACHE STRING "libwebrtc include path" FORCE)
@@ -31,10 +29,9 @@ set(LIBWEBRTC_INCLUDE_PATH "${WebRTC_PATH}/include" CACHE STRING "libwebrtc incl
 add_subdirectory("deps/json")
 add_subdirectory("deps/libmediasoupclient")
 
-set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} "${SDL2_PATH}" "${CRYPTOPP_PATH}")
+set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} "${SDL2_PATH}")
 
 find_package(SDL2 REQUIRED)
-find_package(CryptoPP REQUIRED)
 
 add_compile_definitions(
     TAOYAO_VERSION="${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}"
@@ -68,7 +65,6 @@ add_executable(
 target_link_libraries(
     ${PROJECT_NAME} PRIVATE
     mediasoupclient
-    cryptopp::cryptopp
     nlohmann_json::nlohmann_json
     $<TARGET_NAME_IF_EXISTS:SDL2::SDL2main>
     $<IF:$<TARGET_EXISTS:SDL2::SDL2>,SDL2::SDL2,SDL2::SDL2-static>

@@ -30,7 +30,11 @@ int main(int argc, char* argv[]) {
 #endif
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
+    #ifdef _WIN32
+    taoyao::SetLogLevel(taoyao::LogLevel::kDebug);
+    #else
     taoyao::SetLogLevel(taoyao::LogLevel::kInfo);
+    #endif
     taoyao::AppConfig config;
     taoyao::TaoyaoClient client(config);
     taoyao::Message::set_client_index(config.client.client_index);

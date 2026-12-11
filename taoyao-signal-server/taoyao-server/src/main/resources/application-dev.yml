@@ -7,6 +7,8 @@ server:
     key-store-password: 123456
     key-password: 123456
 taoyao:
+  socket:
+    encrypt: PLAINTEXT
   security:
     permit:
       - /

@@ -18,12 +18,6 @@
 
 namespace taoyao {
 
-/**
- * 监控会话（被动）
- *
- * 终端收到信令服务的 session::call 后才会创建会话，创建 Offer 完成 P2P 协商。
- * 终端不会主动发起监控会话。
- */
 class SessionClient : public std::enable_shared_from_this<SessionClient> {
 public:
     struct Options {
@@ -35,61 +29,28 @@ public:
     };
 
     using Sender = std::function<void(const Message&)>;
+    using Requester = std::function<bool(const Message&, Message*)>;
 
-    SessionClient(Options value, MediaEngine* engine, VideoWindow* window, TaskRunner* runner, Sender sender);
-    ~SessionClient();
-
-    void SetLocalTracks(
-        webrtc::scoped_refptr<webrtc::AudioTrackInterface> audio, webrtc::scoped_refptr<webrtc::VideoTrackInterface> video
+    SessionClient(
+        Options value, MediaEngine* engine, VideoWindow* window, TaskRunner* runner, Sender sender, Requester requester
     );
-
-    void Start();
-    void Exchange(const Message& message);
-    void Pause(const std::string& type, bool pause);
-    std::string SourceId() const;
-    void Post(std::function<void()> task);
-    void Close();
-
-    bool closed() const {
-        return this->closing.load();
-    }
-
-    bool sending_audio() const {
-        return this->local_audio != nullptr;
-    }
-
-    bool sending_video() const {
-        return this->local_video != nullptr;
-    }
+    ~SessionClient();
 private:
     class Observer;
-
     struct CandidateInfo {
         std::string mid;
         int index = 0;
         std::string candidate;
     };
-
-    bool CreatePeerConnection();
-    void CreateOffer();
-    void CreateAnswer();
-    void SetLocalSdp(const std::string& sdp, bool offer);
-    void SetRemoteSdp(const std::string& sdp, bool offer);
-    void SendSdp(const std::string& sdp, bool offer);
-    void SendLocalCandidate(const std::string& mid, int index, const std::string& candidate);
-    void SendExchange(nlohmann::json body);
-    void AddRemoteCandidate(const std::string& mid, int index, const std::string& candidate);
-    void FlushCandidates();
-    void OnRemoteTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver);
-    void CloseSink();
-
     Options options;
     Sender sender;
-
+    Requester requester;
+    TaskRunner* runner = nullptr;
     MediaEngine* engine = nullptr;
     VideoWindow* window = nullptr;
-    TaskRunner* runner = nullptr;
-
+    std::atomic<bool> closed_flag {false};
+    std::atomic<bool> remote_flag {false};
+    std::vector<CandidateInfo> candidates;
     std::unique_ptr<Observer> observer;
     std::unique_ptr<VideoSink> video_sink;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection;
@@ -97,10 +58,27 @@ private:
     webrtc::scoped_refptr<webrtc::VideoTrackInterface> local_video;
     webrtc::scoped_refptr<webrtc::AudioTrackInterface> remote_audio;
     webrtc::scoped_refptr<webrtc::VideoTrackInterface> remote_video;
-
-    std::vector<CandidateInfo> candidates;
-    std::atomic<bool> remote_description_set {false};
-    std::atomic<bool> closing {false};
+public:
+    void SetLocalTracks(
+        webrtc::scoped_refptr<webrtc::AudioTrackInterface> audio, webrtc::scoped_refptr<webrtc::VideoTrackInterface> video
+    );
+    void Start();
+    void Exchange(const nlohmann::json& body);
+    void Pause(const std::string& type, bool pause);
+    std::string SourceId() const;
+    void Post(std::function<void()> task);
+    void Close();
+private:
+    bool CreatePeerConnection();
+    void CreateOffer();
+    void CreateAnswer();
+    void SetLocalSdp(const std::string& sdp, bool offer);
+    void SetRemoteSdp(const std::string& sdp, bool offer);
+    void SendSdp(const std::string& sdp, bool offer);
+    void SendExchange(nlohmann::json body);
+    void SendLocalCandidate(const std::string& mid, int index, const std::string& candidate);
+    void AddRemoteCandidate(const std::string& mid, int index, const std::string& candidate);
+    void OnRemoteTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver);
 };
 
 } // namespace taoyao

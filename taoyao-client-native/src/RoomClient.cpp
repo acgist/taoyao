@@ -266,7 +266,6 @@ bool RoomClient::Enter() {
     (void) guard;
 
     if (this->engine == nullptr || this->engine->factory() == nullptr) {
-        TAOYAO_LOG_WARN("没有加载WebRTC，无法进入房间：%s", this->options.room_id.c_str());
         return false;
     }
     nlohmann::json capabilities;
