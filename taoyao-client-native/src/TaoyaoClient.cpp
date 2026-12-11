@@ -196,8 +196,9 @@ bool TaoyaoClient::Register() {
         return false;
     }
     if (response.body.is_object() && response.body.contains("index") && response.body["index"].is_number_integer()) {
-        SetClientIndex(response.body["index"].get<int>());
-        TAOYAO_LOG_INFO("终端索引：%d", ClientIndex());
+        int index = response.body["index"].get<int>();
+        Message::set_client_index(index);
+        TAOYAO_LOG_INFO("终端索引：%d", index);
     }
     this->registered.store(true);
     TAOYAO_LOG_INFO("终端注册成功：%s", this->config.client.client_id.c_str());

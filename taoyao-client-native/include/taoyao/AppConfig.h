@@ -41,8 +41,9 @@ struct AppConfig {
         std::string client_id   = "taoyao-native";
         std::string client_type = "MOBILE";
         std::string version     = "1.0.0";
-        int  width              = 1280;
-        int  height             = 720;
+        int width               = 1280;
+        int height              = 720;
+        int client_index        = 99;
         // clang-format on
     };
 

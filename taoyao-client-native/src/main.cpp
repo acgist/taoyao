@@ -15,6 +15,7 @@
 
 #include "taoyao/AppConfig.h"
 #include "taoyao/Log.h"
+#include "taoyao/Message.h"
 #include "taoyao/TaoyaoClient.h"
 
 static std::atomic<bool> stop {false};
@@ -32,6 +33,7 @@ int main(int argc, char* argv[]) {
     taoyao::SetLogLevel(taoyao::LogLevel::kInfo);
     taoyao::AppConfig config;
     taoyao::TaoyaoClient client(config);
+    taoyao::Message::set_client_index(config.client.client_index);
     std::promise<int> promise;
     auto future = promise.get_future();
     std::thread worker([&client, &promise]() {
