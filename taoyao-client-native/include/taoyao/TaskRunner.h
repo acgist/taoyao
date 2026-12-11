@@ -10,11 +10,6 @@
 
 namespace taoyao {
 
-/**
- * 串行任务执行器
- *
- * 所有 WebRTC / Mediasoup 操作都在同一个线程执行，避免多线程竞争。
- */
 class TaskRunner {
 private:
     std::thread worker;

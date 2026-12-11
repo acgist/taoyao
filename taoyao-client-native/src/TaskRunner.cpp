@@ -4,13 +4,11 @@
 
 #include "taoyao/Log.h"
 
-namespace taoyao {
-
-TaskRunner::~TaskRunner() {
+taoyao::TaskRunner::~TaskRunner() {
     this->Stop();
 }
 
-void TaskRunner::Start(const std::string& name) {
+void taoyao::TaskRunner::Start(const std::string& name) {
     std::lock_guard<std::mutex> lock(this->mutex);
     if (this->started.load()) {
         return;
@@ -29,7 +27,7 @@ void TaskRunner::Start(const std::string& name) {
     }
 }
 
-void TaskRunner::Stop() {
+void taoyao::TaskRunner::Stop() {
     {
         std::lock_guard<std::mutex> lock(this->mutex);
         if (!this->started.load()) {
@@ -48,7 +46,7 @@ void TaskRunner::Stop() {
     this->thread_id.store(std::thread::id {});
 }
 
-void TaskRunner::Post(std::function<void()> task) {
+void taoyao::TaskRunner::Post(std::function<void()> task) {
     if (!task) {
         return;
     }
@@ -62,11 +60,11 @@ void TaskRunner::Post(std::function<void()> task) {
     this->condition.notify_one();
 }
 
-bool TaskRunner::IsCurrentThread() const {
+bool taoyao::TaskRunner::IsCurrentThread() const {
     return this->thread_id.load() == std::this_thread::get_id();
 }
 
-void TaskRunner::Loop() {
+void taoyao::TaskRunner::Loop() {
     for (;;) {
         std::function<void()> task;
         {
@@ -89,5 +87,3 @@ void TaskRunner::Loop() {
         }
     }
 }
-
-} // namespace taoyao
