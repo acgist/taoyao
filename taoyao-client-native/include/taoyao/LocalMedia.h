@@ -35,6 +35,14 @@ public:
     webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track() const {
         return this->video;
     }
+
+    /**
+     * 由同一采集源创建独立轨道
+     *
+     * 每个监控会话/会议房间使用独立轨道，暂停一个会话不会影响其他会话。
+     */
+    webrtc::scoped_refptr<webrtc::AudioTrackInterface> CreateAudioTrack();
+    webrtc::scoped_refptr<webrtc::VideoTrackInterface> CreateVideoTrack();
 private:
     class Source : public webrtc::AdaptedVideoTrackSource {
     public:
@@ -80,10 +88,12 @@ private:
 
     std::string device_name_value;
     std::string device_id_value;
+    int track_index = 0;
     MediaEngine* engine = nullptr;
     // clang-format off
     std::unique_ptr<Sink>         sink;
     webrtc::scoped_refptr<Source> source;
+    webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source;
     webrtc::scoped_refptr<webrtc::AudioTrackInterface> audio;
     webrtc::scoped_refptr<webrtc::VideoTrackInterface> video;
     webrtc::scoped_refptr<webrtc::VideoCaptureModule>  capture;

@@ -1,0 +1,42 @@
+/**
+ * https://learn.microsoft.com/zh-cn/windows/win32/menurc/versioninfo-resource
+ */
+#pragma code_page(65001)
+
+#include <verrsrc.h>
+
+IDI_ICON1 ICON "logo.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     TAOYAO_VERSION_COMMA
+PRODUCTVERSION  TAOYAO_VERSION_COMMA
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+FILEFLAGS       VS_FF_DEBUG
+#else
+FILEFLAGS       0x0L
+#endif
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "acgist"
+            VALUE "FileDescription",  "桃夭"
+            VALUE "FileVersion",      TAOYAO_VERSION
+            VALUE "InternalName",     "桃夭"
+            VALUE "LegalCopyright",   "Copyright © 2026 acgist.com. All Rights Reserved."
+            VALUE "LegalTrademarks",  "taoyao"
+            VALUE "OriginalFilename", "taoyao-server.exe"
+            VALUE "ProductName",      "桃夭"
+            VALUE "ProductVersion",   TAOYAO_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 0x04B0
+    END
+END

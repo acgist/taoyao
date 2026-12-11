@@ -1,26 +1,5 @@
 #include "taoyao/MediaEngine.h"
 
-#ifdef _WIN32
-#pragma comment(lib, "strmiids.lib") // IID_IBaseFilter / IAMStreamConfig / IPin / IMemAllocator ...
-#pragma comment(lib, "amstrmid.lib") // CLSID_CWMAudioAEC
-#pragma comment(lib, "dmoguids.lib") // IID_IMediaObject / IID_IMediaBuffer
-#pragma comment(lib, "msdmo.lib")    // MoInitMediaType / MoFreeMediaType
-#pragma comment(lib, "wmcodecdspuuid.lib")
-#pragma comment(lib, "winmm.lib")    // timeGetTime / timeBeginPeriod / timeSetEvent
-#pragma comment(lib, "iphlpapi.lib") // GetAdaptersAddresses
-#pragma comment(lib, "wlanapi.lib")
-#pragma comment(lib, "secur32.lib")
-#pragma comment(lib, "crypt32.lib")
-#pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "oleaut32.lib")
-#pragma comment(lib, "uuid.lib")
-#pragma comment(lib, "shlwapi.lib")
-#pragma comment(lib, "d3d11.lib")
-#pragma comment(lib, "dxgi.lib")
-#pragma comment(lib, "dwmapi.lib")
-#endif
-
 #define WEBRTC_USE_H264
 
 #include "api/audio/audio_processing.h"
@@ -38,7 +17,6 @@
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template_open_h264_adapter.h"
-#include "rtc_base/ssl_adapter.h"
 
 #include "taoyao/Log.h"
 
@@ -58,10 +36,7 @@ bool MediaEngine::Init(const std::vector<std::string>& servers) {
     if (this->started) {
         return true;
     }
-    if (!webrtc::InitializeSSL()) {
-        TAOYAO_LOG_WARN("SSL初始化失败");
-        return false;
-    }
+    // SSL 生命周期由 mediasoupclient::Initialize/Cleanup 统一管理
     // clang-format off
     this->network_thread   = webrtc::Thread::CreateWithSocketServer();
     this->worker_thread    = webrtc::Thread::Create();
@@ -90,6 +65,13 @@ bool MediaEngine::Init(const std::vector<std::string>& servers) {
         // webrtc::LibvpxVp9DecoderTemplateAdapter,
         webrtc::OpenH264DecoderTemplateAdapter>>();
     webrtc::AudioProcessing::Config apm_config;
+    // 和 Android 端默认的 WebRTC 音频处理能力保持一致
+    apm_config.echo_canceller.enabled = true;
+    apm_config.noise_suppression.enabled = true;
+    apm_config.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kModerate;
+    apm_config.gain_controller1.enabled = true;
+    apm_config.gain_controller1.mode = webrtc::AudioProcessing::Config::GainController1::kAdaptiveDigital;
+    apm_config.high_pass_filter.enabled = true;
     webrtc::Environment env = webrtc::CreateEnvironment();
     this->audio_processing = webrtc::BuiltinAudioProcessingBuilder(apm_config).Build(env);
     this->peer_connection_factory = webrtc::CreatePeerConnectionFactory(
@@ -117,13 +99,15 @@ bool MediaEngine::Init(const std::vector<std::string>& servers) {
         }
     }
     this->started = true;
-    webrtc::CleanupSSL();
     TAOYAO_LOG_INFO("WebRTC加载成功");
     return true;
 }
 
 void MediaEngine::Shutdown() {
     std::lock_guard<std::mutex> lock(this->mutex);
+    if (!this->started && this->peer_connection_factory == nullptr && this->network_thread == nullptr) {
+        return;
+    }
     this->audio_processing = nullptr;
     this->peer_connection_factory = nullptr;
     if (this->signaling_thread) {
@@ -166,6 +150,12 @@ webrtc::PeerConnectionInterface::RTCConfiguration MediaEngine::BuildConfiguratio
 }
 
 void MediaEngine::SetWebrtcConfig(const nlohmann::json& webrtc) {
+    if (!webrtc.is_object()) {
+        return;
+    }
+    if (!webrtc.contains("stun") && !webrtc.contains("turn")) {
+        return;
+    }
     std::vector<IceServerConfig> servers;
     if (webrtc.contains("stun") && webrtc["stun"].is_array()) {
         for (const auto& value : webrtc["stun"]) {
@@ -191,9 +181,7 @@ void MediaEngine::SetWebrtcConfig(const nlohmann::json& webrtc) {
             servers.push_back(std::move(server));
         }
     }
-    if (servers.empty()) {
-        return;
-    }
+    TAOYAO_LOG_INFO("更新WebRTC配置：ICE服务数量=%zu", servers.size());
     this->SetIceServers(std::move(servers));
 }
 

@@ -10,11 +10,14 @@
 #include <string>
 #include <thread>
 
-#include "taoyao/Message.h"
 #include "taoyao/AppConfig.h"
+#include "taoyao/Message.h"
 
 namespace taoyao {
 
+/**
+ * 暂时支持明文信令通道，加密自行实现。
+ */
 class SignalChannel {
 public:
     using MessageHandler = std::function<void(const Message&)>;
@@ -65,9 +68,10 @@ private:
 
     bool WriteFrame(const std::string& payload);
     bool ReadExact(uint8_t* buffer, size_t length);
-    void Dispatch(const std::string& payload);
+    void Dispatch(const std::string& text);
 
     bool Encode(const Message& message, std::string* frame);
+    size_t FrameLimit() const;
     int EffectiveTimeout(int timeout_ms) const;
 
     taoyao::AppConfig::Signal options;

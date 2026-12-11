@@ -21,8 +21,8 @@ struct AppConfig {
         // clang-format off
         std::string host       = "127.0.0.1";
         int port               = 9999;
-        std::string encrypt    = "PLAINTEXT";
-        std::string secret     = "";
+        std::string encrypt    = "DES";
+        std::string secret     = "\xD9\x23\xD6\xCB\xE4\xC5\xD7\x33";
         int connect_timeout_ms = 5000;
         int request_timeout_ms = 5000;
         int heartbeat_ms       = 30000;

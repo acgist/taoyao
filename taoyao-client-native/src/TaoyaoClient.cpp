@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <exception>
+#include <future>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -15,6 +16,15 @@
 
 namespace taoyao {
 
+namespace {
+
+// 服务端信令主体都是对象，这里做一次防御性处理，避免异常数据导致媒体线程退出
+nlohmann::json Body(const Message& message) {
+    return message.body.is_object() ? message.body : nlohmann::json::object();
+}
+
+} // namespace
+
 TaoyaoClient::TaoyaoClient(AppConfig value) {
     this->config = std::move(value);
 }
@@ -24,13 +34,25 @@ TaoyaoClient::~TaoyaoClient() {
 }
 
 bool TaoyaoClient::Run() {
-    std::string error;
+    // WebRTC SSL 生命周期统一由 mediasoupclient 管理（只初始化、清理一次）
+    mediasoupclient::Initialize();
+    this->ms_initialized.store(true);
     if (!MediaEngine::Instance().Init(this->config.webrtc.ice_servers)) {
+        TAOYAO_LOG_ERROR("WebRTC初始化失败");
+        MediaEngine::Instance().Shutdown();
+        mediasoupclient::Cleanup();
+        this->ms_initialized.store(false);
         return false;
     }
-    mediasoupclient::Initialize();
-    this->window.Open(this->config.client.name, this->config.client.width, this->config.client.height);
-    this->local_media.Start(
+    if (!this->window.Open(this->config.client.name, this->config.client.width, this->config.client.height)) {
+        TAOYAO_LOG_ERROR("视频窗口打开失败");
+        this->window.Close();
+        MediaEngine::Instance().Shutdown();
+        mediasoupclient::Cleanup();
+        this->ms_initialized.store(false);
+        return false;
+    }
+    const bool media_started = this->local_media.Start(
         &MediaEngine::Instance(),
         this->config.media.audio,
         this->config.media.video,
@@ -39,7 +61,12 @@ bool TaoyaoClient::Run() {
         this->config.media.height,
         this->config.media.fps
     );
+    if (!media_started) {
+        TAOYAO_LOG_WARN("本地媒体未完全就绪，终端继续以信令方式运行");
+    }
     this->runner.Start("taoyao-media");
+    this->StartLocalPreview();
+
     this->channel = std::make_unique<SignalChannel>(this->config.signal, [this](const Message& message) {
         this->OnSignal(message);
     });
@@ -53,8 +80,17 @@ bool TaoyaoClient::Run() {
         return this->HeartbeatBody();
     });
     this->running.store(true);
-    TAOYAO_LOG_INFO("桃夭原生终端启动: %s - %s", this->config.client.client_id.c_str(), this->config.client.name.c_str());
-    this->channel->Start();
+    if (!this->channel->Start()) {
+        TAOYAO_LOG_ERROR("Socket信令启动失败");
+        this->running.store(false);
+        this->Stop();
+        return false;
+    }
+    TAOYAO_LOG_INFO(
+        "桃夭原生终端启动：%s - %s（只被动接收监控和会议）",
+        this->config.client.client_id.c_str(),
+        this->config.client.name.c_str()
+    );
 
     while (this->running.load()) {
         if (this->window.opened() && !this->window.Render()) {
@@ -62,10 +98,10 @@ bool TaoyaoClient::Run() {
             this->running.store(false);
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     this->Stop();
-    return 0;
+    return true;
 }
 
 void TaoyaoClient::Stop() {
@@ -77,16 +113,48 @@ void TaoyaoClient::Stop() {
         this->channel->Stop();
     }
     if (this->runner.running()) {
-        this->runner.Post([this]() {
-            this->CloseAllMedia();
+        std::promise<void> promise;
+        auto future = promise.get_future();
+        this->runner.Post([this, &promise]() {
+            try {
+                this->CloseAllMedia();
+            } catch (const std::exception& e) {
+                TAOYAO_LOG_ERROR("关闭媒体异常：%s", e.what());
+            } catch (...) {
+                TAOYAO_LOG_ERROR("关闭媒体异常：未知异常");
+            }
+            promise.set_value();
         });
         this->runner.Stop();
+        future.wait();
+    } else {
+        this->CloseAllMedia();
     }
-    this->CloseAllMedia();
+    this->StopLocalPreview();
     this->local_media.Stop();
     this->window.Close();
     MediaEngine::Instance().Shutdown();
+    if (this->ms_initialized.exchange(false)) {
+        mediasoupclient::Cleanup();
+    }
     TAOYAO_LOG_INFO("桃夭原生终端停止");
+}
+
+void TaoyaoClient::StartLocalPreview() {
+    const auto track = this->local_media.video_track();
+    if (track == nullptr || this->local_sink != nullptr) {
+        return;
+    }
+    this->local_sink = std::make_unique<VideoSink>(&this->window, "local:" + this->config.client.client_id);
+    track->AddOrUpdateSink(this->local_sink.get(), webrtc::VideoSinkWants {});
+}
+
+void TaoyaoClient::StopLocalPreview() {
+    const auto track = this->local_media.video_track();
+    if (track != nullptr && this->local_sink != nullptr) {
+        track->RemoveSink(this->local_sink.get());
+    }
+    this->local_sink.reset();
 }
 
 void TaoyaoClient::OnChannelOpen() {
@@ -95,14 +163,16 @@ void TaoyaoClient::OnChannelOpen() {
 
 void TaoyaoClient::OnChannelClose() {
     this->registered.store(false);
-    this->runner.Post([this]() {
-        this->CloseAllMedia();
-    });
+    if (this->runner.running()) {
+        this->runner.Post([this]() {
+            this->CloseAllMedia();
+        });
+    }
 }
 
-void TaoyaoClient::Register() {
+bool TaoyaoClient::Register() {
     if (this->channel == nullptr) {
-        return;
+        return false;
     }
     nlohmann::json body = {
         {"username", this->config.client.username},
@@ -119,14 +189,19 @@ void TaoyaoClient::Register() {
             MakeMessage("client::register", std::move(body)), &response, this->config.signal.request_timeout_ms
         )) {
         TAOYAO_LOG_ERROR("终端注册超时：%s", this->config.client.client_id.c_str());
-        return;
+        return false;
     }
     if (!response.IsSuccess()) {
         TAOYAO_LOG_ERROR("终端注册失败：%s - %s", response.code.c_str(), response.message.c_str());
-        return;
+        return false;
+    }
+    if (response.body.is_object() && response.body.contains("index") && response.body["index"].is_number_integer()) {
+        SetClientIndex(response.body["index"].get<int>());
+        TAOYAO_LOG_INFO("终端索引：%d", ClientIndex());
     }
     this->registered.store(true);
     TAOYAO_LOG_INFO("终端注册成功：%s", this->config.client.client_id.c_str());
+    return true;
 }
 
 nlohmann::json TaoyaoClient::HeartbeatBody() const {
@@ -160,9 +235,13 @@ void TaoyaoClient::OnSignal(const Message& message) {
 
 void TaoyaoClient::HandleSignal(const Message& message) {
     const std::string& signal = message.header.signal;
-    TAOYAO_LOG_DEBUG("收到信令：%s", signal.c_str());
+    if (signal.empty()) {
+        return;
+    }
     if (signal == "client::config") {
         this->HandleConfig(message);
+    } else if (signal == "platform::error") {
+        this->HandleError(message);
     } else if (signal == "session::call") {
         this->HandleSessionCall(message);
     } else if (signal == "session::exchange") {
@@ -188,31 +267,57 @@ void TaoyaoClient::HandleSignal(const Message& message) {
     } else if (signal == "media::producer::resume") {
         this->HandleMediaProducerState(message, 2);
     } else if (signal == "media::transport::close") {
-        const std::string room_id = message.body.value("roomId", std::string());
-        const auto iterator = this->rooms.find(room_id);
-        if (iterator != this->rooms.end()) {
-            iterator->second->OnTransportClosed();
-        }
+        this->HandleTransportClose(message);
     } else if (signal == "room::invite") {
         this->HandleRoomInvite(message);
-    } else if (signal == "room::close" || signal == "room::expel") {
-        this->HandleRoomClose(message.body.value("roomId", std::string()), signal);
+    } else if (signal == "room::enter") {
+        this->HandleRoomEnter(message);
     } else if (signal == "room::leave") {
-        if (message.body.value("clientId", std::string()) == this->config.client.client_id) {
-            this->HandleRoomClose(message.body.value("roomId", std::string()), signal);
-        }
+        this->HandleRoomLeave(message);
+    } else if (signal == "room::expel") {
+        this->HandleRoomExpel(message);
+    } else if (signal == "room::close") {
+        const auto body = Body(message);
+        this->HandleRoomClose(body.value("roomId", std::string()), "room::close");
+    } else if (signal == "room::client::list") {
+        const auto body = Body(message);
+        const size_t count = body.contains("clients") && body["clients"].is_array() ? body["clients"].size() : 0;
+        TAOYAO_LOG_DEBUG("房间终端列表：%s - %zu", body.value("roomId", std::string()).c_str(), count);
+    } else if (
+        signal == "client::online" || signal == "client::offline" || signal == "client::broadcast" ||
+        signal == "client::unicast"
+    ) {
+        TAOYAO_LOG_DEBUG("终端信令：%s", signal.c_str());
+    } else if (
+        signal == "client::reboot" || signal == "client::shutdown" || signal == "platform::reboot" ||
+        signal == "platform::shutdown"
+    ) {
+        TAOYAO_LOG_WARN("暂不支持的系统控制信令：%s", signal.c_str());
     } else {
         TAOYAO_LOG_DEBUG("未处理信令：%s", signal.c_str());
     }
 }
 
 void TaoyaoClient::HandleConfig(const Message& message) {
+    if (!message.body.is_object()) {
+        return;
+    }
     if (message.body.contains("webrtc") && message.body["webrtc"].is_object()) {
         MediaEngine::Instance().SetWebrtcConfig(message.body["webrtc"]);
     }
     if (message.body.contains("media") && message.body["media"].is_object()) {
+        // 采集分辨率、帧率等在启动时已经确定，这里只记录服务端配置
         TAOYAO_LOG_INFO("终端媒体配置：%s", message.body["media"].dump().c_str());
     }
+}
+
+void TaoyaoClient::HandleError(const Message& message) {
+    TAOYAO_LOG_WARN(
+        "平台错误：%s - %s - %s",
+        message.code.c_str(),
+        message.message.c_str(),
+        message.body.is_null() ? "" : message.body.dump().c_str()
+    );
 }
 
 void TaoyaoClient::HandleSessionCall(const Message& message) {
@@ -234,18 +339,14 @@ void TaoyaoClient::HandleSessionCall(const Message& message) {
     options.video = body.value("video", this->config.media.video);
 
     auto session = std::make_shared<SessionClient>(
-        options,
-        &MediaEngine::Instance(),
-        &this->window,
-        &this->runner,
-        [this](const Message& exchange) {
+        options, &MediaEngine::Instance(), &this->window, &this->runner, [this](const Message& exchange) {
             this->Send(exchange);
         }
     );
-    // 发送本地媒体（对端媒体由 OnTrack 接收）
+    // 每个会话使用独立轨道：暂停一个监控不会影响其他监控
     session->SetLocalTracks(
-        options.audio ? this->local_media.audio_track() : webrtc::scoped_refptr<webrtc::AudioTrackInterface>(),
-        options.video ? this->local_media.video_track() : webrtc::scoped_refptr<webrtc::VideoTrackInterface>()
+        options.audio ? this->local_media.CreateAudioTrack() : webrtc::scoped_refptr<webrtc::AudioTrackInterface>(),
+        options.video ? this->local_media.CreateVideoTrack() : webrtc::scoped_refptr<webrtc::VideoTrackInterface>()
     );
     this->sessions[session_id] = session;
     session->Start();
@@ -253,52 +354,50 @@ void TaoyaoClient::HandleSessionCall(const Message& message) {
 }
 
 void TaoyaoClient::HandleSessionExchange(const Message& message) {
-    const std::string session_id = message.body.value("sessionId", std::string());
+    const auto body = Body(message);
+    const std::string session_id = body.value("sessionId", std::string());
     const auto iterator = this->sessions.find(session_id);
     if (iterator == this->sessions.end()) {
-        TAOYAO_LOG_WARN("会话交换信令找不到会话：%s", session_id.c_str());
+        TAOYAO_LOG_DEBUG("会话交换信令找不到会话：%s", session_id.c_str());
         return;
     }
     iterator->second->Exchange(message);
 }
 
 void TaoyaoClient::HandleSessionClose(const Message& message) {
-    this->CloseSession(message.body.value("sessionId", std::string()));
+    this->CloseSession(Body(message).value("sessionId", std::string()));
 }
 
 void TaoyaoClient::HandleSessionPause(const Message& message, bool pause) {
-    const std::string session_id = message.body.value("sessionId", std::string());
-    const std::string type = message.body.value("type", std::string());
+    const auto body = Body(message);
+    const std::string session_id = body.value("sessionId", std::string());
+    const std::string type = body.value("type", std::string());
     const auto iterator = this->sessions.find(session_id);
     if (iterator == this->sessions.end()) {
+        TAOYAO_LOG_DEBUG("会话暂停/恢复找不到会话：%s", session_id.c_str());
         return;
     }
-    if (type == "audio") {
-        iterator->second->SetRemoteAudioEnabled(!pause);
-    } else if (type == "video") {
-        iterator->second->SetRemoteVideoEnabled(!pause);
-    } else {
-        iterator->second->SetRemoteAudioEnabled(!pause);
-        iterator->second->SetRemoteVideoEnabled(!pause);
-    }
+    // 控制端暂停/恢复的是本端发送的媒体
+    iterator->second->Pause(type, pause);
 }
 
 void TaoyaoClient::HandleMediaConsume(const Message& message) {
-    const std::string room_id = message.body.value("roomId", std::string());
+    const std::string room_id = Body(message).value("roomId", std::string());
     const auto iterator = this->rooms.find(room_id);
     if (iterator == this->rooms.end()) {
         TAOYAO_LOG_WARN("消费媒体找不到房间：%s", room_id.c_str());
-        this->Send(message);
         return;
     }
     iterator->second->Consume(message);
 }
 
 void TaoyaoClient::HandleMediaConsumerState(const Message& message, int action) {
-    const std::string room_id = message.body.value("roomId", std::string());
-    const std::string consumer_id = message.body.value("consumerId", std::string());
+    const auto body = Body(message);
+    const std::string room_id = body.value("roomId", std::string());
+    const std::string consumer_id = body.value("consumerId", std::string());
     const auto iterator = this->rooms.find(room_id);
     if (iterator == this->rooms.end()) {
+        TAOYAO_LOG_DEBUG("消费者状态信令找不到房间：%s - %s", room_id.c_str(), consumer_id.c_str());
         return;
     }
     if (action == 0) {
@@ -309,11 +408,12 @@ void TaoyaoClient::HandleMediaConsumerState(const Message& message, int action) 
 }
 
 void TaoyaoClient::HandleMediaProducerState(const Message& message, int action) {
-    const std::string room_id = message.body.value("roomId", std::string());
-    const std::string producer_id = message.body.value("producerId", std::string());
+    const auto body = Body(message);
+    const std::string room_id = body.value("roomId", std::string());
+    const std::string producer_id = body.value("producerId", std::string());
     const auto iterator = this->rooms.find(room_id);
     if (iterator == this->rooms.end()) {
-        TAOYAO_LOG_WARN("生产者状态信令找不到房间：%s - %s", room_id.c_str(), producer_id.c_str());
+        TAOYAO_LOG_DEBUG("生产者状态信令找不到房间：%s - %s", room_id.c_str(), producer_id.c_str());
         return;
     }
     if (action == 0) {
@@ -323,6 +423,18 @@ void TaoyaoClient::HandleMediaProducerState(const Message& message, int action) 
     }
 }
 
+void TaoyaoClient::HandleTransportClose(const Message& message) {
+    const auto body = Body(message);
+    const std::string room_id = body.value("roomId", std::string());
+    const std::string transport_id = body.value("transportId", std::string());
+    const auto iterator = this->rooms.find(room_id);
+    if (iterator == this->rooms.end()) {
+        TAOYAO_LOG_DEBUG("通道关闭信令找不到房间：%s - %s", room_id.c_str(), transport_id.c_str());
+        return;
+    }
+    iterator->second->OnTransportClosed(transport_id);
+}
+
 void TaoyaoClient::HandleRoomInvite(const Message& message) {
     const nlohmann::json body = message.body.is_object() ? message.body : nlohmann::json::object();
     const std::string room_id = body.value("roomId", std::string());
@@ -330,9 +442,15 @@ void TaoyaoClient::HandleRoomInvite(const Message& message) {
         TAOYAO_LOG_WARN("邀请信令缺少房间ID：%s", body.dump().c_str());
         return;
     }
-    if (this->rooms.find(room_id) != this->rooms.end()) {
-        TAOYAO_LOG_DEBUG("房间已经进入：%s", room_id.c_str());
-        return;
+    const auto existing = this->rooms.find(room_id);
+    if (existing != this->rooms.end()) {
+        if (existing->second->entered()) {
+            TAOYAO_LOG_DEBUG("房间已经进入：%s", room_id.c_str());
+            return;
+        }
+        // 清理上一次进入失败的房间
+        existing->second->Close();
+        this->rooms.erase(existing);
     }
     RoomClient::Options options;
     options.room_id = room_id;
@@ -354,12 +472,58 @@ void TaoyaoClient::HandleRoomInvite(const Message& message) {
             return this->Request(request, response);
         }
     );
-    room->SetLocalTracks(this->local_media.audio_track(), this->local_media.video_track());
+    // 每个房间使用独立轨道：暂停一个会议不会影响其他会议
+    room->SetLocalTracks(
+        this->config.media.audio ? this->local_media.CreateAudioTrack() : webrtc::scoped_refptr<webrtc::AudioTrackInterface>(),
+        this->config.media.video ? this->local_media.CreateVideoTrack() : webrtc::scoped_refptr<webrtc::VideoTrackInterface>()
+    );
     this->rooms[room_id] = room;
-    room->Enter();
-    if (!room->entered()) {
+    if (!room->Enter()) {
         TAOYAO_LOG_ERROR("进入房间失败：%s", room_id.c_str());
+        this->rooms.erase(room_id);
+        room->Close();
+        return;
     }
+    TAOYAO_LOG_INFO("接受会议邀请：%s - %s", room_id.c_str(), options.name.c_str());
+}
+
+void TaoyaoClient::HandleRoomEnter(const Message& message) {
+    const auto body = Body(message);
+    const std::string room_id = body.value("roomId", std::string());
+    const std::string client_id = body.value("clientId", std::string());
+    if (client_id == this->config.client.client_id) {
+        return;
+    }
+    // 远端终端进入房间：不维护终端列表，远端媒体通过 media::consume 创建
+    TAOYAO_LOG_DEBUG("远端终端进入房间：%s - %s", room_id.c_str(), client_id.c_str());
+}
+
+void TaoyaoClient::HandleRoomLeave(const Message& message) {
+    const auto body = Body(message);
+    const std::string room_id = body.value("roomId", std::string());
+    const std::string client_id = body.value("clientId", std::string());
+    const auto iterator = this->rooms.find(room_id);
+    if (iterator == this->rooms.end()) {
+        return;
+    }
+    if (client_id.empty() || client_id == this->config.client.client_id) {
+        TAOYAO_LOG_INFO("离开房间：%s", room_id.c_str());
+        this->CloseRoom(room_id);
+        return;
+    }
+    TAOYAO_LOG_INFO("远端终端离开房间：%s - %s", room_id.c_str(), client_id.c_str());
+    iterator->second->CloseRemoteSource(client_id);
+}
+
+void TaoyaoClient::HandleRoomExpel(const Message& message) {
+    const std::string room_id = Body(message).value("roomId", std::string());
+    if (room_id.empty()) {
+        return;
+    }
+    TAOYAO_LOG_INFO("被踢出房间：%s", room_id.c_str());
+    // 与 Android 一致：被踢出后主动发送离开房间信令再释放资源
+    this->Send(MakeMessage("room::leave", nlohmann::json {{"roomId", room_id}}));
+    this->CloseRoom(room_id);
 }
 
 void TaoyaoClient::HandleRoomClose(const std::string& room_id, const std::string& reason) {
@@ -371,6 +535,9 @@ void TaoyaoClient::HandleRoomClose(const std::string& room_id, const std::string
 }
 
 void TaoyaoClient::CloseSession(const std::string& session_id) {
+    if (session_id.empty()) {
+        return;
+    }
     const auto iterator = this->sessions.find(session_id);
     if (iterator == this->sessions.end()) {
         return;
@@ -380,6 +547,9 @@ void TaoyaoClient::CloseSession(const std::string& session_id) {
 }
 
 void TaoyaoClient::CloseRoom(const std::string& room_id) {
+    if (room_id.empty()) {
+        return;
+    }
     const auto iterator = this->rooms.find(room_id);
     if (iterator == this->rooms.end()) {
         return;

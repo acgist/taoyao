@@ -16,6 +16,10 @@
 
 #include "taoyao/Log.h"
 
+#include "cryptopp/des.h"
+#include "cryptopp/filters.h"
+#include "cryptopp/modes.h"
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -30,6 +34,34 @@
 #include <unistd.h>
 #endif
 
+static std::string DesEcbEncrypt(const std::string& plain, const CryptoPP::byte key[8]) {
+    std::string cipher;
+    CryptoPP::ECB_Mode<CryptoPP::DES>::Encryption enc;
+    enc.SetKey(key, CryptoPP::DES::DEFAULT_KEYLENGTH);
+    CryptoPP::StringSource ss(
+        plain,
+        true,
+        new CryptoPP::StreamTransformationFilter(
+            enc, new CryptoPP::StringSink(cipher), CryptoPP::StreamTransformationFilter::PKCS_PADDING
+        )
+    );
+    return cipher;
+}
+
+static std::string DesEcbDecrypt(const std::string& cipher, const CryptoPP::byte key[8]) {
+    std::string plain;
+    CryptoPP::ECB_Mode<CryptoPP::DES>::Decryption dec;
+    dec.SetKey(key, CryptoPP::DES::DEFAULT_KEYLENGTH);
+    CryptoPP::StringSource ss(
+        cipher,
+        true,
+        new CryptoPP::StreamTransformationFilter(
+            dec, new CryptoPP::StringSink(plain), CryptoPP::StreamTransformationFilter::PKCS_PADDING
+        )
+    );
+    return plain;
+}
+
 namespace taoyao {
 
 #ifdef _WIN32
@@ -41,6 +73,8 @@ using NativeSocket = int;
 constexpr NativeSocket kInvalid = -1;
 constexpr uintptr_t kInvalidValue = static_cast<uintptr_t>(-1);
 #endif
+
+namespace {
 
 NativeSocket ToNative(uintptr_t value) {
     return static_cast<NativeSocket>(value);
@@ -94,6 +128,16 @@ bool IsWouldBlock(int error) {
 #endif
 }
 
+bool IsInterrupted(int error) {
+#ifdef _WIN32
+    return error == WSAEINTR;
+#else
+    return error == EINTR;
+#endif
+}
+
+} // namespace
+
 SignalChannel::SignalChannel(taoyao::AppConfig::Signal value, MessageHandler message_handler) {
     this->options = std::move(value);
     this->handler = std::move(message_handler);
@@ -111,7 +155,7 @@ bool SignalChannel::Start() {
     WSADATA data {};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         TAOYAO_LOG_ERROR("WinSock初始化失败");
-        this->running = false;
+        this->running.store(false);
         return false;
     }
 #endif
@@ -181,20 +225,17 @@ bool SignalChannel::Request(const Message& message, Message* response, int timeo
     bool cancelled = false;
     {
         std::unique_lock<std::mutex> lock(waiter->mutex);
-        done = waiter->condition.wait_for(
-            lock,
-            std::chrono::milliseconds(this->EffectiveTimeout(timeout_ms)),
-            [&waiter]() {
-                return waiter->done;
-            }
-        );
+        done = waiter->condition.wait_for(lock, std::chrono::milliseconds(this->EffectiveTimeout(timeout_ms)), [&waiter]() {
+            return waiter->done;
+        });
         cancelled = waiter->cancelled;
         if (done && !cancelled && response != nullptr) {
             *response = waiter->response;
         }
         if (!done) {
-            TAOYAO_LOG_WARN("同步请求超时：%s - %lld", message.header.signal.c_str(),
-                            static_cast<long long>(message.header.id));
+            TAOYAO_LOG_WARN(
+                "同步请求超时：%s - %lld", message.header.signal.c_str(), static_cast<long long>(message.header.id)
+            );
         } else if (cancelled) {
             TAOYAO_LOG_WARN("同步请求取消：%s", message.header.signal.c_str());
         }
@@ -213,23 +254,29 @@ int SignalChannel::EffectiveTimeout(int timeout_ms) const {
     return this->options.request_timeout_ms > 0 ? this->options.request_timeout_ms : 5000;
 }
 
+size_t SignalChannel::FrameLimit() const {
+    const size_t value = this->options.max_frame_size == 0 ? 65535 : this->options.max_frame_size;
+    // 长度字段只有两个字节
+    return std::min<size_t>(value, 65535);
+}
+
 bool SignalChannel::Encode(const Message& message, std::string* frame) {
-    // TODO 加密
     const std::string payload = message.Dump();
     if (payload.empty()) {
-        TAOYAO_LOG_ERROR("信令加密失败：%s", message.header.signal.c_str());
+        TAOYAO_LOG_ERROR("信令序列化失败：%s", message.header.signal.c_str());
         return false;
     }
-    if (payload.size() > this->options.max_frame_size) {
-        TAOYAO_LOG_ERROR("信令消息过大：%zu - %s", payload.size(), message.header.signal.c_str());
+    std::string body = payload;
+    if (body.size() > this->FrameLimit()) {
+        TAOYAO_LOG_ERROR("信令消息过大：%zu - %s", body.size(), message.header.signal.c_str());
         return false;
     }
     frame->clear();
-    frame->reserve(payload.size() + 2);
-    const auto length = static_cast<uint16_t>(payload.size());
+    frame->reserve(body.size() + 2);
+    const auto length = static_cast<uint16_t>(body.size());
     frame->push_back(static_cast<char>((length >> 8) & 0xFF));
     frame->push_back(static_cast<char>(length & 0xFF));
-    frame->append(payload);
+    frame->append(body);
     return true;
 }
 
@@ -241,13 +288,14 @@ bool SignalChannel::WriteFrame(const std::string& frame) {
     }
     size_t sent = 0;
     while (sent < frame.size()) {
-        const int result = static_cast<int>(
-            ::send(handle, frame.data() + sent, static_cast<int>(frame.size() - sent), 0)
-        );
+        const int result = static_cast<int>(::send(handle, frame.data() + sent, static_cast<int>(frame.size() - sent), 0));
         if (result <= 0) {
             const int error = LastError();
             if (result < 0 && IsWouldBlock(error)) {
                 SleepMs(2);
+                continue;
+            }
+            if (result < 0 && IsInterrupted(error)) {
                 continue;
             }
             TAOYAO_LOG_WARN("信令发送失败：%d", error);
@@ -280,11 +328,7 @@ bool SignalChannel::ReadExact(uint8_t* buffer, size_t length) {
                 SleepMs(2);
                 continue;
             }
-#ifdef _WIN32
-            if (error == WSAEINTR) {
-#else
-            if (error == EINTR) {
-#endif
+            if (IsInterrupted(error)) {
                 continue;
             }
             return false;
@@ -318,11 +362,7 @@ bool SignalChannel::ConnectSocket() {
         bool ok = connect_result == 0;
         if (!ok) {
             const int error = LastError();
-#ifdef _WIN32
-            const bool in_progress = error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
-#else
-            const bool in_progress = error == EINPROGRESS || error == EWOULDBLOCK;
-#endif
+            const bool in_progress = IsWouldBlock(error);
             if (in_progress) {
                 fd_set write_set;
                 fd_set error_set;
@@ -333,7 +373,11 @@ bool SignalChannel::ConnectSocket() {
                 timeval timeout {};
                 timeout.tv_sec = this->options.connect_timeout_ms / 1000;
                 timeout.tv_usec = (this->options.connect_timeout_ms % 1000) * 1000;
-                const int selected = ::select(static_cast<int>(handle) + 1, nullptr, &write_set, &error_set, &timeout);
+#ifdef _WIN32
+                const int selected = ::select(0, nullptr, &write_set, &error_set, &timeout);
+#else
+                const int selected = ::select(handle + 1, nullptr, &write_set, &error_set, &timeout);
+#endif
                 if (selected > 0 && FD_ISSET(handle, &write_set) && !FD_ISSET(handle, &error_set)) {
                     int so_error = 0;
                     socklen_t so_length = sizeof(so_error);
@@ -376,6 +420,7 @@ void SignalChannel::CloseSocket() {
 }
 
 void SignalChannel::ReadLoop() {
+    const size_t limit = this->FrameLimit();
     while (this->running.load()) {
         uint8_t length_buffer[2] = {0, 0};
         if (!this->ReadExact(length_buffer, sizeof(length_buffer))) {
@@ -385,28 +430,23 @@ void SignalChannel::ReadLoop() {
         if (length == 0) {
             continue;
         }
-        if (length > this->options.max_frame_size) {
+        if (length > limit) {
             TAOYAO_LOG_ERROR("信令消息长度异常：%zu", length);
             break;
         }
-        std::string payload(length, '\0');
-        if (!this->ReadExact(reinterpret_cast<uint8_t*>(&payload[0]), length)) {
+        std::string cipher_text(length, '\0');
+        if (!this->ReadExact(reinterpret_cast<uint8_t*>(&cipher_text[0]), length)) {
             break;
         }
-        this->Dispatch(payload);
+        std::string text = cipher_text;
+        this->Dispatch(text);
     }
     if (this->running.load()) {
         TAOYAO_LOG_WARN("信令通道读取结束");
     }
 }
 
-void SignalChannel::Dispatch(const std::string& payload) {
-    // TODO 解密
-    const std::string text = payload;
-    if (text.empty()) {
-        TAOYAO_LOG_WARN("信令解密失败：%zu字节", payload.size());
-        return;
-    }
+void SignalChannel::Dispatch(const std::string& text) {
     Message message;
     if (!Message::Parse(text, &message)) {
         return;
@@ -439,8 +479,7 @@ void SignalChannel::Supervisor() {
     int delay = std::max(100, this->options.reconnect_min_ms);
     while (this->running.load()) {
         if (!this->ConnectSocket()) {
-            TAOYAO_LOG_WARN("信令连接失败：%s:%d（%d毫秒后重试）", this->options.host.c_str(),
-                            this->options.port, delay);
+            TAOYAO_LOG_WARN("信令连接失败：%s:%d（%d毫秒后重试）", this->options.host.c_str(), this->options.port, delay);
             for (int elapsed = 0; elapsed < delay && this->running.load(); elapsed += 100) {
                 SleepMs(100);
             }

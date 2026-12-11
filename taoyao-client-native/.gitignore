@@ -1,5 +1,6 @@
 build
 deps/sdl2
 deps/webrtc
+deps/cryptopp
 deps/nlohmann
 deps/libmediasoupclient

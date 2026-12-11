@@ -18,6 +18,12 @@
 
 namespace taoyao {
 
+/**
+ * 监控会话（被动）
+ *
+ * 终端收到信令服务的 session::call 后才会创建会话，创建 Offer 完成 P2P 协商。
+ * 终端不会主动发起监控会话。
+ */
 class SessionClient : public std::enable_shared_from_this<SessionClient> {
 public:
     struct Options {
@@ -39,13 +45,14 @@ public:
 
     void Start();
     void Exchange(const Message& message);
-    void SetRemoteAudioEnabled(bool enabled);
-    void SetRemoteVideoEnabled(bool enabled);
-    void SetLocalAudioEnabled(bool enabled);
-    void SetLocalVideoEnabled(bool enabled);
+    void Pause(const std::string& type, bool pause);
     std::string SourceId() const;
     void Post(std::function<void()> task);
     void Close();
+
+    bool closed() const {
+        return this->closing.load();
+    }
 
     bool sending_audio() const {
         return this->local_audio != nullptr;
@@ -74,6 +81,7 @@ private:
     void AddRemoteCandidate(const std::string& mid, int index, const std::string& candidate);
     void FlushCandidates();
     void OnRemoteTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver);
+    void CloseSink();
 
     Options options;
     Sender sender;

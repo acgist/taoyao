@@ -1,5 +1,6 @@
 #include "taoyao/LocalMedia.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "api/video/video_sink_interface.h"
@@ -38,18 +39,39 @@ bool LocalMedia::StartAudio() {
         return true;
     }
     webrtc::AudioOptions options;
-    auto audio_source = this->engine->factory()->CreateAudioSource(options);
-    if (audio_source == nullptr) {
+    // 桌面端同样开启基础音频处理，避免监控/会议回声和底噪
+    options.echo_cancellation = true;
+    options.noise_suppression = true;
+    options.auto_gain_control = true;
+    options.highpass_filter = true;
+    this->audio_source = this->engine->factory()->CreateAudioSource(options);
+    if (this->audio_source == nullptr) {
         TAOYAO_LOG_WARN("音频源创建失败");
         return false;
     }
-    this->audio = this->engine->factory()->CreateAudioTrack("taoyao-audio", audio_source.get());
+    this->audio = this->engine->factory()->CreateAudioTrack("taoyao-audio", this->audio_source.get());
     if (this->audio == nullptr) {
         TAOYAO_LOG_WARN("音频轨道创建失败");
         return false;
     }
     TAOYAO_LOG_INFO("本地音频采集就绪");
     return true;
+}
+
+webrtc::scoped_refptr<webrtc::AudioTrackInterface> LocalMedia::CreateAudioTrack() {
+    if (this->engine == nullptr || this->engine->factory() == nullptr || this->audio_source == nullptr) {
+        return nullptr;
+    }
+    const std::string id = "taoyao-audio-" + std::to_string(++this->track_index);
+    return this->engine->factory()->CreateAudioTrack(id, this->audio_source.get());
+}
+
+webrtc::scoped_refptr<webrtc::VideoTrackInterface> LocalMedia::CreateVideoTrack() {
+    if (this->engine == nullptr || this->engine->factory() == nullptr || this->source == nullptr) {
+        return nullptr;
+    }
+    const std::string id = "taoyao-video-" + std::to_string(++this->track_index);
+    return this->engine->factory()->CreateVideoTrack(this->source, id);
 }
 
 std::string LocalMedia::SelectDevice(const std::string& device) {
@@ -151,6 +173,7 @@ void LocalMedia::Stop() {
     if (this->audio != nullptr) {
         this->audio = nullptr;
     }
+    this->audio_source = nullptr;
     if (this->video != nullptr) {
         this->video = nullptr;
     }
@@ -162,6 +185,7 @@ void LocalMedia::Stop() {
     this->source = nullptr;
     this->capture = nullptr;
     this->engine = nullptr;
+    this->track_index = 0;
 }
 
 } // namespace taoyao

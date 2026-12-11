@@ -14,6 +14,8 @@
 
 namespace taoyao {
 
+namespace {
+
 class CreateSdpObserver : public webrtc::CreateSessionDescriptionObserver {
 public:
     CreateSdpObserver(std::function<void(const std::string&)> success, std::function<void(const std::string&)> failure) {
@@ -95,6 +97,8 @@ private:
     mutable std::atomic<int> refs {0};
 };
 
+} // namespace
+
 class SessionClient::Observer : public webrtc::PeerConnectionObserver {
 public:
     explicit Observer(std::weak_ptr<SessionClient> session) {
@@ -102,7 +106,7 @@ public:
     }
 
     void OnSignalingChange(webrtc::PeerConnectionInterface::SignalingState state) override {
-        TAOYAO_LOG_DEBUG("会话信令状态：%d", static_cast<int>(state));
+        TAOYAO_LOG_DEBUG("监控会话信令状态：%d", static_cast<int>(state));
     }
 
     void OnAddStream(webrtc::scoped_refptr<webrtc::MediaStreamInterface> stream) override {
@@ -118,7 +122,7 @@ public:
     }
 
     void OnIceConnectionChange(webrtc::PeerConnectionInterface::IceConnectionState state) override {
-        TAOYAO_LOG_INFO("会话ICE状态：%d", static_cast<int>(state));
+        TAOYAO_LOG_INFO("监控会话ICE状态：%d", static_cast<int>(state));
     }
 
     void OnIceGatheringChange(webrtc::PeerConnectionInterface::IceGatheringState state) override {
@@ -136,13 +140,13 @@ public:
             return;
         }
         const auto strong = this->session.lock();
-        if (!strong) {
+        if (!strong || strong->closed()) {
             return;
         }
         std::weak_ptr<SessionClient> weak = this->session;
         strong->Post([weak, mid, index, value]() {
             const auto client = weak.lock();
-            if (client) {
+            if (client && !client->closed()) {
                 client->SendLocalCandidate(mid, index, value);
             }
         });
@@ -157,13 +161,13 @@ public:
             return;
         }
         const auto strong = this->session.lock();
-        if (!strong) {
+        if (!strong || strong->closed()) {
             return;
         }
         std::weak_ptr<SessionClient> weak = this->session;
         strong->Post([weak, receiver]() {
             const auto client = weak.lock();
-            if (client) {
+            if (client && !client->closed()) {
                 client->OnRemoteTrack(receiver);
             }
         });
@@ -214,18 +218,22 @@ void SessionClient::Start() {
     std::weak_ptr<SessionClient> weak = this->weak_from_this();
     this->Post([weak]() {
         const auto self = weak.lock();
-        if (!self) {
+        if (!self || self->closing.load()) {
             return;
         }
         if (!self->CreatePeerConnection()) {
             self->Close();
             return;
         }
+        // 被监控端负责创建 Offer（与 Android、Web 端一致）
         self->CreateOffer();
     });
 }
 
 bool SessionClient::CreatePeerConnection() {
+    if (this->peer_connection != nullptr) {
+        return true;
+    }
     if (this->engine == nullptr || this->engine->factory() == nullptr) {
         TAOYAO_LOG_ERROR("媒体引擎未初始化，无法创建监控会话");
         return false;
@@ -274,11 +282,11 @@ bool SessionClient::CreatePeerConnection() {
         }
     }
     TAOYAO_LOG_INFO(
-        "监控会话创建：%s - %s - 发送：%s/%s",
+        "监控会话创建：%s - %s - 发送音频：%s 发送视频：%s",
         this->options.session_id.c_str(),
         this->options.name.c_str(),
-        this->local_audio != nullptr ? "音频" : "无",
-        this->local_video != nullptr ? "视频" : "无"
+        this->local_audio != nullptr ? "是" : "否",
+        this->local_video != nullptr ? "是" : "否"
     );
     return true;
 }
@@ -300,7 +308,7 @@ void SessionClient::CreateOffer() {
                 }
                 self->Post([weak, sdp]() {
                     const auto client = weak.lock();
-                    if (client) {
+                    if (client && !client->closing.load()) {
                         client->SetLocalSdp(sdp, true);
                     }
                 });
@@ -328,7 +336,7 @@ void SessionClient::CreateAnswer() {
                 }
                 self->Post([weak, sdp]() {
                     const auto client = weak.lock();
-                    if (client) {
+                    if (client && !client->closing.load()) {
                         client->SetLocalSdp(sdp, false);
                     }
                 });
@@ -363,7 +371,7 @@ void SessionClient::SetLocalSdp(const std::string& sdp, bool offer) {
                 }
                 self->Post([weak, sdp, offer]() {
                     const auto client = weak.lock();
-                    if (client) {
+                    if (client && !client->closing.load()) {
                         client->SendSdp(sdp, offer);
                     }
                 });
@@ -382,7 +390,8 @@ void SessionClient::SetRemoteSdp(const std::string& sdp, bool offer) {
     }
     const auto state = this->peer_connection->signaling_state();
     if (offer && state == webrtc::PeerConnectionInterface::SignalingState::kHaveLocalOffer) {
-        TAOYAO_LOG_WARN("监控会话收到对端Offer，但本地已有Offer，忽略：%s", this->options.session_id.c_str());
+        // 被动监控不会主动发起会话，正常不会出现双方同时Offer；忽略冲突Offer
+        TAOYAO_LOG_WARN("监控会话收到冲突Offer，忽略：%s", this->options.session_id.c_str());
         return;
     }
     webrtc::SdpParseError error;
@@ -403,7 +412,7 @@ void SessionClient::SetRemoteSdp(const std::string& sdp, bool offer) {
                 }
                 self->Post([weak, offer]() {
                     const auto client = weak.lock();
-                    if (!client) {
+                    if (!client || client->closing.load()) {
                         return;
                     }
                     client->remote_description_set.store(true);
@@ -422,8 +431,10 @@ void SessionClient::SetRemoteSdp(const std::string& sdp, bool offer) {
 }
 
 void SessionClient::SendSdp(const std::string& sdp, bool offer) {
+    if (this->closing.load()) {
+        return;
+    }
     nlohmann::json body = {
-        {"clientId", this->options.peer_client_id},
         {"sessionId", this->options.session_id},
         {"type", offer ? "offer" : "answer"},
         {"sdp", sdp},
@@ -432,9 +443,13 @@ void SessionClient::SendSdp(const std::string& sdp, bool offer) {
 }
 
 void SessionClient::SendLocalCandidate(const std::string& mid, int index, const std::string& candidate) {
+    if (this->closing.load()) {
+        return;
+    }
+    // 注意：type 必须为 candidate，否则对端（Android/Web）无法识别媒体交换类型
     nlohmann::json body = {
-        {"clientId", this->options.peer_client_id},
         {"sessionId", this->options.session_id},
+        {"type", "candidate"},
         {"candidate",
          {
              {"sdpMid", mid},
@@ -469,7 +484,7 @@ void SessionClient::AddRemoteCandidate(const std::string& mid, int index, const 
         return;
     }
     if (!this->peer_connection->AddIceCandidate(ice_candidate)) {
-        TAOYAO_LOG_WARN("添加远端Candidate失败");
+        TAOYAO_LOG_WARN("添加远端Candidate失败：%s", this->options.session_id.c_str());
     }
 }
 
@@ -482,7 +497,7 @@ void SessionClient::FlushCandidates() {
 }
 
 void SessionClient::OnRemoteTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver) {
-    if (this->closing.load()) {
+    if (this->closing.load() || receiver == nullptr) {
         return;
     }
     const auto track = receiver->track();
@@ -493,21 +508,21 @@ void SessionClient::OnRemoteTrack(webrtc::scoped_refptr<webrtc::RtpReceiverInter
         this->remote_audio = webrtc::scoped_refptr<webrtc::AudioTrackInterface>(
             static_cast<webrtc::AudioTrackInterface*>(track.get())
         );
-        track->set_enabled(true);
+        this->remote_audio->set_enabled(true);
         TAOYAO_LOG_INFO("监控会话接收音频：%s", this->options.session_id.c_str());
         return;
     }
     if (track->kind() != webrtc::MediaStreamTrackInterface::kVideoKind) {
         return;
     }
-    auto video_track = webrtc::scoped_refptr<webrtc::VideoTrackInterface>(
+    this->remote_video = webrtc::scoped_refptr<webrtc::VideoTrackInterface>(
         static_cast<webrtc::VideoTrackInterface*>(track.get())
     );
+    this->remote_video->set_enabled(true);
     if (this->video_sink == nullptr) {
         this->video_sink = std::make_unique<VideoSink>(this->window, this->SourceId());
     }
-    this->remote_video = video_track;
-    video_track->AddOrUpdateSink(this->video_sink.get(), webrtc::VideoSinkWants{});
+    this->remote_video->AddOrUpdateSink(this->video_sink.get(), webrtc::VideoSinkWants {});
     TAOYAO_LOG_INFO("监控会话接收视频：%s - %s", this->options.session_id.c_str(), this->SourceId().c_str());
 }
 
@@ -535,67 +550,66 @@ void SessionClient::Exchange(const Message& message) {
             self->SetRemoteSdp(sdp, type == "offer");
             return;
         }
-        if (!candidate.empty()) {
+        if (type == "candidate" && !candidate.empty()) {
             self->AddRemoteCandidate(mid, index, candidate);
+            return;
         }
+        TAOYAO_LOG_WARN("监控会话媒体交换类型无效：%s", type.c_str());
     });
 }
 
-void SessionClient::SetRemoteAudioEnabled(bool enabled) {
+void SessionClient::Pause(const std::string& type, bool pause) {
     std::weak_ptr<SessionClient> weak = this->weak_from_this();
-    this->Post([weak, enabled]() {
+    this->Post([weak, type, pause]() {
         const auto self = weak.lock();
-        if (self && self->remote_audio != nullptr) {
-            self->remote_audio->set_enabled(enabled);
+        if (!self || self->closing.load()) {
+            return;
         }
+        // 对端控制的是本端发送的媒体：暂停/恢复本地轨道
+        if (type == "audio") {
+            if (self->local_audio != nullptr) {
+                self->local_audio->set_enabled(!pause);
+            }
+        } else if (type == "video") {
+            if (self->local_video != nullptr) {
+                self->local_video->set_enabled(!pause);
+            }
+        } else {
+            if (self->local_audio != nullptr) {
+                self->local_audio->set_enabled(!pause);
+            }
+            if (self->local_video != nullptr) {
+                self->local_video->set_enabled(!pause);
+            }
+        }
+        TAOYAO_LOG_INFO(
+            "监控会话%s本地媒体：%s - %s",
+            pause ? "暂停" : "恢复",
+            type.empty() ? "全部" : type.c_str(),
+            self->options.session_id.c_str()
+        );
     });
 }
 
-void SessionClient::SetRemoteVideoEnabled(bool enabled) {
-    std::weak_ptr<SessionClient> weak = this->weak_from_this();
-    this->Post([weak, enabled]() {
-        const auto self = weak.lock();
-        if (self && self->remote_video != nullptr) {
-            self->remote_video->set_enabled(enabled);
-        }
-    });
-}
-
-void SessionClient::SetLocalAudioEnabled(bool enabled) {
-    std::weak_ptr<SessionClient> weak = this->weak_from_this();
-    this->Post([weak, enabled]() {
-        const auto self = weak.lock();
-        if (self && self->local_audio != nullptr) {
-            self->local_audio->set_enabled(enabled);
-        }
-    });
-}
-
-void SessionClient::SetLocalVideoEnabled(bool enabled) {
-    std::weak_ptr<SessionClient> weak = this->weak_from_this();
-    this->Post([weak, enabled]() {
-        const auto self = weak.lock();
-        if (self && self->local_video != nullptr) {
-            self->local_video->set_enabled(enabled);
-        }
-    });
+void SessionClient::CloseSink() {
+    if (this->remote_video != nullptr && this->video_sink != nullptr) {
+        this->remote_video->RemoveSink(this->video_sink.get());
+    }
+    this->video_sink.reset();
 }
 
 void SessionClient::Close() {
     if (this->closing.exchange(true)) {
         return;
     }
-    if (this->remote_video != nullptr && this->video_sink != nullptr) {
-        this->remote_video->AddOrUpdateSink(this->video_sink.get(), webrtc::VideoSinkWants{});
-    }
-    this->video_sink.reset();
+    this->CloseSink();
     this->remote_video = nullptr;
     this->remote_audio = nullptr;
     if (this->peer_connection != nullptr) {
         this->peer_connection->Close();
         this->peer_connection = nullptr;
     }
-    this->observer = nullptr;
+    this->observer.reset();
     this->candidates.clear();
     if (this->window != nullptr) {
         this->window->RemoveSource(this->SourceId());

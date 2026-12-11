@@ -39,6 +39,7 @@ public:
 private:
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
+    bool initialized = false;
     std::mutex mutex;
     std::map<std::string, Tile> tiles;
 public:

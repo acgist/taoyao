@@ -1,5 +1,6 @@
 #include "taoyao/Message.h"
 
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <exception>
@@ -7,6 +8,21 @@
 #include "taoyao/Log.h"
 
 namespace taoyao {
+
+namespace {
+
+std::atomic<int> g_client_index {99999};
+std::atomic<int> g_message_index {0};
+
+} // namespace
+
+void SetClientIndex(int index) {
+    g_client_index.store(index);
+}
+
+int ClientIndex() {
+    return g_client_index.load();
+}
 
 std::string Message::Dump() const {
     nlohmann::json json;
@@ -59,18 +75,12 @@ bool Message::Parse(const std::string& text, Message* message) {
 }
 
 Message MakeMessage(const std::string& signal, nlohmann::json body) {
-    static std::atomic<int> index {0};
-    int v = index.load();
-    do {
-        v = index.fetch_add(1);
-        if (v >= 100000000) {
-            if (index.compare_exchange_strong(v, 0)) {
-                break;
-            }
-        } else {
-            break;
-        }
-    } while (true);
+    // ID 规则参考 Android IdUtils：日期 + 时分秒 + 终端索引 + 自增索引
+    int index = g_message_index.fetch_add(1);
+    if (index > 999) {
+        g_message_index.store(1);
+        index = 0;
+    }
     const auto tp = std::chrono::system_clock::now();
     const auto tt = std::chrono::system_clock::to_time_t(tp);
     std::tm local {};
@@ -80,15 +90,17 @@ Message MakeMessage(const std::string& signal, nlohmann::json body) {
     localtime_r(&tt, &local);
 #endif
     // clang-format off
-    int id = 100000000000000LL * local.tm_mday +
-             1000000000000LL   * local.tm_hour +
-             10000000000LL     * local.tm_min  +
-             100000000LL       * local.tm_sec  +
-             index;
+    const int64_t id = 100000000000000LL * local.tm_mday  +
+                       1000000000000LL   * local.tm_hour  +
+                       10000000000LL     * local.tm_min   +
+                       100000000LL       * local.tm_sec   +
+                       1000000LL         * g_client_index.load() +
+                       index;
     // clang-format on
     Message message;
     message.header.id = id;
     message.header.signal = signal;
+    message.header.version = kProtocolVersion;
     message.body = body.is_null() ? nlohmann::json::object() : std::move(body);
     return message;
 }

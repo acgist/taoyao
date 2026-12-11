@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22.0)
 
 project(taoyao-client-native VERSION 1.0.0 LANGUAGES CXX)
 
@@ -8,31 +8,41 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8> $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
-    # libwebrtc 是 is_component_build=false 的产物，CRT 为 MT_StaticRelease(/MT)，
-    # 工程必须一致，否则 LNK2038: RuntimeLibrary 不匹配
+    # libwebrtc是release静态库
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
-    # libwebrtc 只有 release 版，Debug 配置下也强制 release 迭代器，
-    # 否则 _ITERATOR_DEBUG_LEVEL 又会撞一次 LNK2038
-    add_compile_definitions($<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>)
+    # set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_definitions($<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0> $<$<CONFIG:Debug>:NDEBUG>)
 endif()
 
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "构建类型" FORCE)
+if(CMAKE_HOST_UNIX)
+    set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -O0 -g")
+    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O0 -g")
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -O2")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O2")
 endif()
 
-set(LIBWEBRTC_BINARY_PATH "${PROJECT_SOURCE_DIR}/deps/webrtc/lib" CACHE STRING "libwebrtc binary path" FORCE)
-set(LIBWEBRTC_INCLUDE_PATH "${PROJECT_SOURCE_DIR}/deps/webrtc/include" CACHE STRING "libwebrtc include path" FORCE)
+set(SDL2_PATH "${CMAKE_SOURCE_DIR}/deps/sdl2" CACHE STRING "SDL2 Path" FORCE)
+set(WebRTC_PATH "${PROJECT_SOURCE_DIR}/deps/webrtc" CACHE STRING "WebRTC_PATH Path" FORCE)
+set(CRYPTOPP_PATH "${CMAKE_SOURCE_DIR}/deps/cryptopp" CACHE STRING "CRYPTOPP Path" FORCE)
+
+set(LIBWEBRTC_BINARY_PATH "${WebRTC_PATH}/lib" CACHE STRING "libwebrtc binary path" FORCE)
+set(LIBWEBRTC_INCLUDE_PATH "${WebRTC_PATH}/include" CACHE STRING "libwebrtc include path" FORCE)
 
 add_subdirectory("deps/json")
 add_subdirectory("deps/libmediasoupclient")
 
-set(SDL2_PATH "${CMAKE_SOURCE_DIR}/deps/sdl2" CACHE STRING "SDL2 Path")
-set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} "${SDL2_PATH}")
+set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} "${SDL2_PATH}" "${CRYPTOPP_PATH}")
 
 find_package(SDL2 REQUIRED)
+find_package(CryptoPP REQUIRED)
 
-add_executable(
-    ${PROJECT_NAME}
+add_compile_definitions(
+    TAOYAO_VERSION="${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}"
+    TAOYAO_VERSION_COMMA=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0
+)
+
+set(
+    TAOYAO_SRCS
     src/Log.cpp
     src/Message.cpp
     src/TaskRunner.cpp
@@ -46,12 +56,39 @@ add_executable(
     src/main.cpp
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE
+if(MSVC)
+    list(APPEND TAOYAO_SRCS res/win.rc)
+endif()
+
+add_executable(
+    ${PROJECT_NAME}
+    ${TAOYAO_SRCS}
+)
+
+target_link_libraries(
+    ${PROJECT_NAME} PRIVATE
     mediasoupclient
+    cryptopp::cryptopp
     nlohmann_json::nlohmann_json
     $<TARGET_NAME_IF_EXISTS:SDL2::SDL2main>
     $<IF:$<TARGET_EXISTS:SDL2::SDL2>,SDL2::SDL2,SDL2::SDL2-static>
 )
+
+if(MSVC)
+    target_link_libraries(
+        ${PROJECT_NAME} PRIVATE 
+        dxgi
+        d3d11
+        msdmo
+        winmm
+        dwmapi
+        amstrmid
+        dmoguids
+        iphlpapi
+        strmiids
+        wmcodecdspuuid
+    )
+endif()
 
 target_include_directories(
     ${PROJECT_NAME} PUBLIC
@@ -61,3 +98,20 @@ target_include_directories(
     "${PROJECT_SOURCE_DIR}/deps/libmediasoupclient/include"
     "${PROJECT_SOURCE_DIR}/deps/libmediasoupclient/deps/libsdptransform/include"
 )
+
+set_target_properties("sdptransform" PROPERTIES FOLDER "deps")
+set_target_properties("mediasoupclient" PROPERTIES FOLDER "deps")
+set_target_properties("test_sdptransform" PROPERTIES FOLDER "deps")
+set_target_properties("sdptransform_readme_helper" PROPERTIES FOLDER "deps")
+
+if(MSVC)
+    file(GLOB SDL2_DLLS_DEBUG "${SDL2_PATH}/debug/bin/*.dll")
+    file(GLOB SDL2_DLLS_RELEASE "${SDL2_PATH}/bin/*.dll")
+    add_custom_command(
+        TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<IF:$<CONFIG:Debug>,${SDL2_DLLS_DEBUG},${SDL2_DLLS_RELEASE}> "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+        COMMAND_EXPAND_LISTS
+        COMMENT "copy-sdl-dlls"
+        VERBATIM
+    )
+endif()

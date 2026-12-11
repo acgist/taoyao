@@ -24,6 +24,7 @@ bool VideoWindow::Open(const std::string& title, int width, int height) {
         TAOYAO_LOG_ERROR("SDL加载失败: %s", SDL_GetError());
         return false;
     }
+    this->initialized = true;
     this->window = SDL_CreateWindow(
         title.c_str(),
         SDL_WINDOWPOS_UNDEFINED,
@@ -71,7 +72,10 @@ void VideoWindow::Close() {
         SDL_DestroyWindow(this->window);
         this->window = nullptr;
     }
-    SDL_Quit();
+    if (this->initialized) {
+        this->initialized = false;
+        SDL_Quit();
+    }
 }
 
 void VideoWindow::OnFrame(const std::string& source_id, const webrtc::VideoFrame& frame) {
@@ -93,6 +97,9 @@ void VideoWindow::OnFrame(const std::string& source_id, const webrtc::VideoFrame
     }
     const int stride_height = (height + 1) / 2;
     std::lock_guard<std::mutex> lock(this->mutex);
+    if (this->window == nullptr) {
+        return;
+    }
     Tile& tile = this->tiles[source_id];
     Frame& target = tile.frame;
     target.width = width;
@@ -161,49 +168,50 @@ bool VideoWindow::Render() {
     for (auto& value : this->tiles) {
         Tile& tile = value.second;
         Frame& frame = tile.frame;
-        if (!frame.dirty || frame.width <= 0 || frame.height <= 0) {
+        // 只有新帧才更新纹理，但每一帧都要重绘已有纹理，否则渲染帧率高于视频帧率时画面会被清屏后漏画而闪烁。
+        if (frame.dirty && frame.width > 0 && frame.height > 0) {
+            if (tile.texture == nullptr || tile.width != frame.width || tile.height != frame.height) {
+                if (tile.texture != nullptr) {
+                    SDL_DestroyTexture(tile.texture);
+                    tile.texture = nullptr;
+                }
+                tile.texture = SDL_CreateTexture(
+                    this->renderer, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, frame.width, frame.height
+                );
+                tile.width = frame.width;
+                tile.height = frame.height;
+            }
+            if (tile.texture != nullptr) {
+                SDL_UpdateYUVTexture(
+                    tile.texture,
+                    nullptr,
+                    frame.y.data(),
+                    frame.stride_y,
+                    frame.u.data(),
+                    frame.stride_u,
+                    frame.v.data(),
+                    frame.stride_v
+                );
+            }
+            frame.dirty = false;
+        }
+        if (tile.texture == nullptr || tile.width <= 0 || tile.height <= 0) {
             ++index;
             continue;
         }
-        if (tile.texture == nullptr || tile.width != frame.width || tile.height != frame.height) {
-            if (tile.texture != nullptr) {
-                SDL_DestroyTexture(tile.texture);
-                tile.texture = nullptr;
-            }
-            tile.texture = SDL_CreateTexture(
-                this->renderer, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, frame.width, frame.height
-            );
-            tile.width = frame.width;
-            tile.height = frame.height;
-        }
-        if (tile.texture != nullptr) {
-            SDL_UpdateYUVTexture(
-                tile.texture,
-                nullptr,
-                frame.y.data(),
-                frame.stride_y,
-                frame.u.data(),
-                frame.stride_u,
-                frame.v.data(),
-                frame.stride_v
-            );
-        }
-        frame.dirty = false;
         const int col = index % cols;
         const int row = index / cols;
         const SDL_Rect cell = {col * cell_width, row * cell_height, cell_width, cell_height};
-        const double scale = std::min(static_cast<double>(cell.w) / frame.width, static_cast<double>(cell.h) / frame.height);
-        const int draw_width = std::max(1, static_cast<int>(frame.width * scale));
-        const int draw_height = std::max(1, static_cast<int>(frame.height * scale));
+        const double scale = std::min(static_cast<double>(cell.w) / tile.width, static_cast<double>(cell.h) / tile.height);
+        const int draw_width = std::max(1, static_cast<int>(tile.width * scale));
+        const int draw_height = std::max(1, static_cast<int>(tile.height * scale));
         const SDL_Rect target = {
             cell.x + (cell.w - draw_width) / 2,
             cell.y + (cell.h - draw_height) / 2,
             draw_width,
             draw_height,
         };
-        if (tile.texture != nullptr) {
-            SDL_RenderCopy(this->renderer, tile.texture, nullptr, &target);
-        }
+        SDL_RenderCopy(this->renderer, tile.texture, nullptr, &target);
         SDL_SetRenderDrawColor(this->renderer, 60, 60, 60, 255);
         SDL_RenderDrawRect(this->renderer, &cell);
         ++index;

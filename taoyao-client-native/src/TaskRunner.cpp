@@ -12,28 +12,30 @@ TaskRunner::~TaskRunner() {
 
 void TaskRunner::Start(const std::string& name) {
     std::lock_guard<std::mutex> lock(this->mutex);
-    if (this->started) {
+    if (this->started.load()) {
         return;
     }
-    this->started = true;
-    this->worker = std::thread([this, name]() {
-        {
-            std::lock_guard<std::mutex> guard(this->mutex);
-            this->thread_id = std::this_thread::get_id();
-        }
-        TAOYAO_LOG_INFO("任务线程开始: %s", name.c_str());
-        this->Loop();
-        TAOYAO_LOG_INFO("任务线程结束: %s", name.c_str());
-    });
+    this->started.store(true);
+    try {
+        this->worker = std::thread([this, name]() {
+            this->thread_id.store(std::this_thread::get_id());
+            TAOYAO_LOG_INFO("任务线程开始: %s", name.c_str());
+            this->Loop();
+            TAOYAO_LOG_INFO("任务线程结束: %s", name.c_str());
+        });
+    } catch (...) {
+        this->started.store(false);
+        throw;
+    }
 }
 
 void TaskRunner::Stop() {
     {
         std::lock_guard<std::mutex> lock(this->mutex);
-        if (!this->started) {
+        if (!this->started.load()) {
             return;
         }
-        this->started = false;
+        this->started.store(false);
     }
     this->condition.notify_all();
     if (this->worker.joinable()) {
@@ -43,6 +45,7 @@ void TaskRunner::Stop() {
         std::lock_guard<std::mutex> lock(this->mutex);
         this->tasks.clear();
     }
+    this->thread_id.store(std::thread::id {});
 }
 
 void TaskRunner::Post(std::function<void()> task) {
@@ -51,7 +54,7 @@ void TaskRunner::Post(std::function<void()> task) {
     }
     {
         std::lock_guard<std::mutex> lock(this->mutex);
-        if (!this->started) {
+        if (!this->started.load()) {
             return;
         }
         this->tasks.push_back(std::move(task));
@@ -60,7 +63,7 @@ void TaskRunner::Post(std::function<void()> task) {
 }
 
 bool TaskRunner::IsCurrentThread() const {
-    return this->thread_id == std::this_thread::get_id();
+    return this->thread_id.load() == std::this_thread::get_id();
 }
 
 void TaskRunner::Loop() {
@@ -69,9 +72,9 @@ void TaskRunner::Loop() {
         {
             std::unique_lock<std::mutex> lock(this->mutex);
             this->condition.wait(lock, [this]() {
-                return !this->started || !this->tasks.empty();
+                return !this->started.load() || !this->tasks.empty();
             });
-            if (!this->started && this->tasks.empty()) {
+            if (!this->started.load() && this->tasks.empty()) {
                 return;
             }
             task = std::move(this->tasks.front());

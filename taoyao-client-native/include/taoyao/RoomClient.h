@@ -22,6 +22,12 @@
 
 namespace taoyao {
 
+/**
+ * 会议房间（被动）
+ *
+ * 终端收到信令服务的 room::invite 后才会进入房间（创建 Mediasoup Device、
+ * 建立收发通道、生产本地媒体、消费远端媒体）。终端不会主动创建房间。
+ */
 class RoomClient : public std::enable_shared_from_this<RoomClient> {
 public:
     struct Options {
@@ -47,17 +53,22 @@ public:
         return this->entered_flag.load();
     }
 
+    bool closed() const {
+        return this->closed_flag.load();
+    }
+
     std::string password() const {
         return this->options.password;
     }
 
-    void Enter();
+    bool Enter();
     void Consume(const Message& message);
     void PauseConsumer(const std::string& consumer_id, bool pause);
     void CloseConsumer(const std::string& consumer_id);
+    void CloseRemoteSource(const std::string& client_id);
     void PauseProducer(const std::string& producer_id, bool pause);
     void CloseProducer(const std::string& producer_id);
-    void OnTransportClosed();
+    void OnTransportClosed(const std::string& transport_id);
     void Close();
     void Post(std::function<void()> task);
 private:
@@ -72,6 +83,10 @@ private:
     void ProduceLocal();
     void Produce(webrtc::MediaStreamTrackInterface* track, const std::string& kind);
     std::string BuildSourceId(const nlohmann::json& body) const;
+    std::string BuildSourceClient(const nlohmann::json& body) const;
+    void FlushConsumes();
+    void CloseAllConsumers();
+    void CloseAllProducers();
 
     Options options;
     Sender sender;
@@ -91,17 +106,21 @@ private:
     std::unique_ptr<RecvTransportListener> recv_listener;
     std::unique_ptr<ProducerListener> producer_listener;
 
+    std::string send_transport_id;
+    std::string recv_transport_id;
+
     std::map<std::string, std::unique_ptr<mediasoupclient::Producer>> producers;
     std::map<std::string, std::unique_ptr<mediasoupclient::Consumer>> consumers;
     std::map<std::string, std::unique_ptr<ConsumerListener>> consumer_listeners;
     std::map<std::string, std::unique_ptr<VideoSink>> sinks;
     std::map<std::string, std::string> consumer_sources;
+    std::map<std::string, std::string> consumer_clients;
 
     std::vector<Message> pending_consumes;
 
     std::atomic<bool> entered_flag {false};
     std::atomic<bool> entering {false};
-    std::atomic<bool> closed {false};
+    std::atomic<bool> closed_flag {false};
 };
 
 } // namespace taoyao
