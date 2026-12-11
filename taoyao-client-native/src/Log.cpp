@@ -28,14 +28,15 @@ static const char* FileName(const char* file) {
     if (file == nullptr) {
         return "";
     }
-    // clang-format off
-    const char* slash     = std::strrchr(file, '/');
-    const char* backslash = std::strrchr(file, '\\');
-    // clang-format on
-    if (backslash != nullptr && (slash == nullptr || backslash > slash)) {
-        slash = backslash;
+    const char* pos = std::strrchr(file, '/');
+    if (pos != nullptr) {
+        return pos + 1;
     }
-    return slash == nullptr ? file : slash + 1;
+    pos = std::strrchr(file, '\\');
+    if (pos != nullptr) {
+        return pos + 1;
+    }
+    return file;
 }
 
 void taoyao::SetLogLevel(LogLevel level) {
