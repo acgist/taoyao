@@ -186,14 +186,14 @@ public:
 };
 
 taoyao::SessionClient::SessionClient(
-    Options value,
+    Options options,
     MediaEngine* media_engine,
     VideoWindow* video_window,
     TaskRunner* task_runner,
     Sender sender,
     Requester requester
 ) :
-    options(std::move(value)),
+    options(std::move(options)),
     engine(media_engine),
     window(video_window),
     runner(task_runner),
@@ -285,7 +285,7 @@ void taoyao::SessionClient::Pause(const std::string& type, bool pause) {
 }
 
 std::string taoyao::SessionClient::SourceId() const {
-    return "session:" + this->options.session_id + ":" + this->options.peer_client_id;
+    return "session:" + this->options.session_id + ":" + this->options.remote_client_id;
 }
 
 void taoyao::SessionClient::Post(std::function<void()> task) {
@@ -316,7 +316,7 @@ void taoyao::SessionClient::Close() {
     this->local_audio = nullptr;
     this->local_video = nullptr;
     this->observer.reset();
-    this->candidates.clear();
+    this->pending_candidates.clear();
     if (this->window != nullptr) {
         this->window->RemoveSource(this->SourceId());
     }
@@ -336,7 +336,7 @@ bool taoyao::SessionClient::CreatePeerConnection() {
         this->engine->BuildConfiguration(true), std::move(dependencies)
     );
     if (!result.ok()) {
-        TAOYAO_LOG_ERROR("创建PeerConnection失败: %s", std::string(result.error().message()).c_str());
+        TAOYAO_LOG_WARN("创建PeerConnection失败: %s", std::string(result.error().message()).c_str());
         return false;
     }
     this->peer_connection = result.value();
@@ -395,7 +395,7 @@ void taoyao::SessionClient::CreateOffer() {
                 }
             },
             [](const std::string& message) {
-                TAOYAO_LOG_ERROR("监控会话创建Offer失败: %s", message.c_str());
+                TAOYAO_LOG_WARN("监控会话创建Offer失败: %s", message.c_str());
             }
         ),
         options
@@ -423,7 +423,7 @@ void taoyao::SessionClient::CreateAnswer() {
                 }
             },
             [](const std::string& message) {
-                TAOYAO_LOG_ERROR("监控会话创建Answer失败: %s", message.c_str());
+                TAOYAO_LOG_WARN("监控会话创建Answer失败: %s", message.c_str());
             }
         ),
         options
@@ -439,7 +439,7 @@ void taoyao::SessionClient::SetLocalSdp(const std::string& sdp, bool offer) {
         offer ? webrtc::SdpType::kOffer : webrtc::SdpType::kAnswer, sdp, &error
     );
     if (!description) {
-        TAOYAO_LOG_ERROR("本地SDP解析失败: %s", error.description.c_str());
+        TAOYAO_LOG_WARN("本地SDP解析失败: %s", error.description.c_str());
         return;
     }
     std::weak_ptr<SessionClient> weak = this->weak_from_this();
@@ -458,7 +458,7 @@ void taoyao::SessionClient::SetLocalSdp(const std::string& sdp, bool offer) {
                 }
             },
             [](const std::string& message) {
-                TAOYAO_LOG_ERROR("设置本地SDP失败: %s", message.c_str());
+                TAOYAO_LOG_WARN("设置本地SDP失败: %s", message.c_str());
             }
         ),
         description.release()
@@ -479,7 +479,7 @@ void taoyao::SessionClient::SetRemoteSdp(const std::string& sdp, bool offer) {
         offer ? webrtc::SdpType::kOffer : webrtc::SdpType::kAnswer, sdp, &error
     );
     if (!description) {
-        TAOYAO_LOG_ERROR("远端SDP解析失败: %s", error.description.c_str());
+        TAOYAO_LOG_WARN("远端SDP解析失败: %s", error.description.c_str());
         return;
     }
     std::weak_ptr<SessionClient> weak = this->weak_from_this();
@@ -493,8 +493,8 @@ void taoyao::SessionClient::SetRemoteSdp(const std::string& sdp, bool offer) {
                         const auto client = weak.lock();
                         if (client) {
                             client->remote_flag.store(true);
-                            const auto candidates = std::move(client->candidates);
-                            client->candidates.clear();
+                            const auto candidates = std::move(client->pending_candidates);
+                            client->pending_candidates.clear();
                             for (const auto& value : candidates) {
                                 client->AddRemoteCandidate(value.mid, value.index, value.candidate);
                             }
@@ -506,7 +506,7 @@ void taoyao::SessionClient::SetRemoteSdp(const std::string& sdp, bool offer) {
                 }
             },
             [](const std::string& message) {
-                TAOYAO_LOG_ERROR("设置远端SDP失败: %s", message.c_str());
+                TAOYAO_LOG_WARN("设置远端SDP失败: %s", message.c_str());
             }
         ),
         description.release()
@@ -558,8 +558,10 @@ void taoyao::SessionClient::AddRemoteCandidate(const std::string& mid, int index
         return;
     }
     if (!this->remote_flag.load()) {
-        if (this->candidates.size() < 128) {
-            this->candidates.push_back(CandidateInfo {mid, index, candidate});
+        if (this->pending_candidates.size() < 128) {
+            this->pending_candidates.push_back(CandidateInfo {mid, index, candidate});
+        } else {
+            TAOYAO_LOG_WARN("监控会话收到远端Candidate队列已满: %s", this->options.session_id.c_str());
         }
         return;
     }

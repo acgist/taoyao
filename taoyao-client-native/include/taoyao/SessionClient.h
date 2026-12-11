@@ -22,7 +22,7 @@ class SessionClient : public std::enable_shared_from_this<SessionClient> {
 public:
     struct Options {
         std::string session_id;
-        std::string peer_client_id;
+        std::string remote_client_id;
         std::string name;
         bool audio = true;
         bool video = true;
@@ -32,7 +32,7 @@ public:
     using Requester = std::function<bool(const Message&, Message*)>;
 
     SessionClient(
-        Options value, MediaEngine* engine, VideoWindow* window, TaskRunner* runner, Sender sender, Requester requester
+        Options options, MediaEngine* engine, VideoWindow* window, TaskRunner* runner, Sender sender, Requester requester
     );
     ~SessionClient();
 private:
@@ -45,12 +45,12 @@ private:
     Options options;
     Sender sender;
     Requester requester;
-    TaskRunner* runner = nullptr;
     MediaEngine* engine = nullptr;
     VideoWindow* window = nullptr;
+    TaskRunner* runner = nullptr;
     std::atomic<bool> closed_flag {false};
     std::atomic<bool> remote_flag {false};
-    std::vector<CandidateInfo> candidates;
+    std::vector<CandidateInfo> pending_candidates;
     std::unique_ptr<Observer> observer;
     std::unique_ptr<VideoSink> video_sink;
     webrtc::scoped_refptr<webrtc::PeerConnectionInterface> peer_connection;

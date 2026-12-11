@@ -19,7 +19,7 @@ bool taoyao::VideoWindow::Open(const std::string& title, int width, int height) 
         return true;
     }
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
-        TAOYAO_LOG_ERROR("SDL加载失败: %s", SDL_GetError());
+        TAOYAO_LOG_WARN("SDL加载失败: %s", SDL_GetError());
         return false;
     }
     this->initialized = true;
@@ -32,7 +32,7 @@ bool taoyao::VideoWindow::Open(const std::string& title, int width, int height) 
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
     );
     if (this->window == nullptr) {
-        TAOYAO_LOG_ERROR("SDL窗口创建失败: %s", SDL_GetError());
+        TAOYAO_LOG_WARN("SDL窗口创建失败: %s", SDL_GetError());
         return false;
     }
     this->renderer = SDL_CreateRenderer(this->window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -41,7 +41,7 @@ bool taoyao::VideoWindow::Open(const std::string& title, int width, int height) 
         this->renderer = SDL_CreateRenderer(this->window, -1, SDL_RENDERER_SOFTWARE);
     }
     if (this->renderer == nullptr) {
-        TAOYAO_LOG_ERROR("SDL渲染器创建失败: %s", SDL_GetError());
+        TAOYAO_LOG_WARN("SDL渲染器创建失败: %s", SDL_GetError());
         return false;
     }
     SDL_SetRenderDrawColor(this->renderer, 18, 18, 18, 255);
@@ -98,7 +98,11 @@ void taoyao::VideoWindow::OnFrame(const std::string& source_id, const webrtc::Vi
     if (this->window == nullptr) {
         return;
     }
-    Tile& tile = this->tiles[source_id];
+    const auto iterator = this->tiles.find(source_id);
+    if (iterator == this->tiles.end()) {
+        return;
+    }
+    Tile& tile = iterator->second;
     Frame& target = tile.frame;
     target.width = width;
     target.height = height;
@@ -114,6 +118,14 @@ void taoyao::VideoWindow::OnFrame(const std::string& source_id, const webrtc::Vi
     target.dirty = true;
 }
 
+void taoyao::VideoWindow::AddSource(const std::string& source_id) {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    if (this->tiles.find(source_id) != this->tiles.end()) {
+        return;
+    }
+    this->tiles.emplace(source_id, Tile());
+}
+
 void taoyao::VideoWindow::RemoveSource(const std::string& source_id) {
     std::lock_guard<std::mutex> lock(this->mutex);
     const auto iterator = this->tiles.find(source_id);
@@ -125,7 +137,7 @@ void taoyao::VideoWindow::RemoveSource(const std::string& source_id) {
         iterator->second.texture = nullptr;
     }
     this->tiles.erase(iterator);
-    TAOYAO_LOG_INFO("SDL移除视频源: %s", source_id.c_str());
+    TAOYAO_LOG_INFO("SDL移除视频源: %s = %d", source_id.c_str(), this->tiles.size());
 }
 
 bool taoyao::VideoWindow::Render() {

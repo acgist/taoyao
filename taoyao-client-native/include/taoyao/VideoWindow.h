@@ -52,6 +52,7 @@ public:
     bool Open(const std::string& title, int width, int height);
     void Close();
     void OnFrame(const std::string& source_id, const webrtc::VideoFrame& frame);
+    void AddSource(const std::string& source_id);
     void RemoveSource(const std::string& source_id);
     bool Render();
 };
@@ -62,6 +63,11 @@ private:
     std::string source;
 public:
     VideoSink(VideoWindow* window, std::string source) : window(window), source(std::move(source)) {
+        this->window->AddSource(this->source);
+    }
+
+    ~VideoSink() {
+        this->window->RemoveSource(this->source);
     }
 
     void OnFrame(const webrtc::VideoFrame& frame) override {

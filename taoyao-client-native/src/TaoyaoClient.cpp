@@ -145,12 +145,12 @@ bool taoyao::TaoyaoClient::Register() {
     if (!this->signal_channel->Request(
         MakeMessage("client::register", std::move(body)), &response, this->config.signal.request_timeout_ms
     )) {
-        TAOYAO_LOG_ERROR("终端注册超时: %s", this->config.client.client_id.c_str());
+        TAOYAO_LOG_WARN("终端注册超时: %s", this->config.client.client_id.c_str());
         return false;
     }
     // clang-format on
     if (!response.IsSuccess()) {
-        TAOYAO_LOG_ERROR("终端注册失败: %s - %s", response.code.c_str(), response.message.c_str());
+        TAOYAO_LOG_WARN("终端注册失败: %s - %s", response.code.c_str(), response.message.c_str());
         return false;
     }
     const int index = response.body["index"].get<int>();
@@ -325,11 +325,11 @@ void taoyao::TaoyaoClient::HandleSessionCall(const nlohmann::json& body) {
     }
     SessionClient::Options options;
     // clang-format off
-    options.session_id     = session_id;
-    options.peer_client_id = body.value("clientId", std::string());
-    options.name           = body.value("name",     std::string());
-    options.audio          = body.value("audio",    this->config.media.audio);
-    options.video          = body.value("video",    this->config.media.video);
+    options.session_id       = session_id;
+    options.remote_client_id = body.value("clientId", std::string());
+    options.name             = body.value("name",     std::string());
+    options.audio            = body.value("audio",    this->config.media.audio);
+    options.video            = body.value("video",    this->config.media.video);
     // clang-format on
     auto session = std::make_shared<SessionClient>(
         options,
@@ -447,9 +447,9 @@ void taoyao::TaoyaoClient::HandleRoomInvite(const nlohmann::json& body) {
     RoomClient::Options options;
     // clang-format off
     options.room_id    = room_id;
-    options.password   = body.value("password", std::string());
     options.client_id  = this->config.client.client_id;
     options.name       = this->config.client.name;
+    options.password   = body.value("password", std::string());
     options.audio_send = this->config.media.audio;
     options.video_send = this->config.media.video;
     // clang-format on
@@ -471,7 +471,7 @@ void taoyao::TaoyaoClient::HandleRoomInvite(const nlohmann::json& body) {
     );
     this->rooms[room_id] = room;
     if (!room->Enter()) {
-        TAOYAO_LOG_ERROR("进入房间失败: %s", room_id.c_str());
+        TAOYAO_LOG_WARN("进入房间失败: %s", room_id.c_str());
         room->Close();
         this->rooms.erase(room_id);
         return;

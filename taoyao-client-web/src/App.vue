@@ -101,10 +101,10 @@
 
 <script>
 import { ElMessage } from 'element-plus';
-import { Taoyao }    from './components/Taoyao.js';
-import LocalClient   from './components/LocalClient.vue';
-import RemoteClient  from './components/RemoteClient.vue';
+import LocalClient from './components/LocalClient.vue';
+import RemoteClient from './components/RemoteClient.vue';
 import SessionClient from './components/SessionClient.vue';
+import { Taoyao } from './components/Taoyao.js';
 
 export default {
   name: "Taoyao",
@@ -137,6 +137,7 @@ export default {
         port    : 8888,
         username: "taoyao",
         password: "taoyao",
+        // videoSource: "screen",
       },
       // 信令
       taoyao        : null,

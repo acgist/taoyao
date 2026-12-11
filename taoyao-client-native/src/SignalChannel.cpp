@@ -100,7 +100,7 @@ bool taoyao::SignalChannel::Start() {
 #ifdef _WIN32
     WSADATA data {};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
-        TAOYAO_LOG_ERROR("Socket加载失败");
+        TAOYAO_LOG_WARN("Socket加载失败");
         this->running.store(false);
         return false;
     }
@@ -397,7 +397,7 @@ void taoyao::SignalChannel::HeartbeatLoop() {
 bool taoyao::SignalChannel::Pack(const Message& message, std::string* text) {
     const std::string payload = message.Dump();
     if (payload.empty()) {
-        TAOYAO_LOG_ERROR("信令导出失败: %s", message.header.signal.c_str());
+        TAOYAO_LOG_WARN("信令导出失败: %s", message.header.signal.c_str());
         return false;
     }
     std::string body;
@@ -448,7 +448,7 @@ bool taoyao::SignalChannel::ReadExact(uint8_t* buffer, size_t length) {
 }
 
 void taoyao::SignalChannel::Dispatch(const std::string& text) {
-    TAOYAO_LOG_DEBUG("信令通道信令消息: %s", text.c_str());
+    // TAOYAO_LOG_DEBUG("信令通道信令消息: %s", text.c_str());
     Message message;
     if (!Message::Parse(text, &message)) {
         return;
